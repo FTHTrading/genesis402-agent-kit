@@ -72,14 +72,19 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --check core.mjs && node --check http.mjs && node --check index.mjs && node boot-test.mjs && node smoke.mjs"
+    "test": "node --check core.mjs && node --check http.mjs && node --check index.mjs && node boot-test.mjs && node smoke.mjs",
+    "test:offline": "node --test test/"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.20.0",
+    "@x402/core": "~2.26.0",
     "@x402/evm": "^2.26.0",
     "@x402/fetch": "^2.26.0",
     "viem": "^2.40.0",
     "zod": "^3.25.0"
   },
-  "mcpName": "io.github.FTHTrading/genesis402-mcp"
+  "mcpName": "io.github.FTHTrading/genesis402-mcp",
+  "devDependencies": {
+    "@x402/mcp": "2.26.0"
+  }
 }
