@@ -51,3 +51,15 @@ ticket gives them a way to collect what they paid for.
 ## Related
 
 [[ADR-0001-x402-mcp-transport]] (Amendment 1), [[ADR-0002-marketing-copy]]
+
+## Amendment 1 (2026-10-06): re-review copy fixes
+
+- Forbidden in MCP-authored copy (how_to_recover, messages, READMEs): "refund" and any promise of one. The rail's own
+  words still reach the buyer unedited in `recovery.rail_message`.
+- Approved: "an operator will follow up at kevan@unykorn.org" (settlement unresolved; local payer cannot re-send).
+- Approved, narrowed README line: "It carries no `PaymentRequired`, so a client that sends the recovery ticket does
+  not sign again." (Replaces "so a paying client does not sign again", which was true only within one `callTool`.)
+- Approved (local payer): "This retry re-sent the payment signed for the earlier attempt; no new payment was signed."
+  and the local how_to_recover "This server kept the payment it signed for this call. Call this same tool again with
+  the same arguments before <time>: it re-sends that same payment ... and signs nothing new."
+- `paid: false` is now never used for 402 `authorization_already_used` (ADR-0001 Amendment 2 aligned to this ADR).

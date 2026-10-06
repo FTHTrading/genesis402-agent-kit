@@ -64,6 +64,9 @@ exposes the same 22 tools over every endpoint in the catalog.
 - The hosted server accepts one JSON-RPC request per POST (no batches) and limits each client IP
   (`MCP_RATE_LIMIT_BURST`, default 30; `MCP_RATE_LIMIT_PER_MIN`, default 60). Rail requests time out after
   20 s for a quote and 60 s for a paid call.
+- A local server started with `GENESIS402_LIVE=1` keeps the payment it signed when the outcome is unknown. Calling the
+  same tool again with the same arguments within 30 minutes re-sends that payment (with the rail's ticket) and signs
+  nothing new; the result says `reused_payment: true`. Every paid tool also takes the ticket as `settle_ticket`.
 - Health check: https://twin.unykorn.org/mcp/health
 
 ## Install (local, stdio)

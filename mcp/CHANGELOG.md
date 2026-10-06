@@ -12,10 +12,17 @@ All notable changes to `genesis402-mcp`. Dates are UTC. Releases are built and s
   - When a payment was sent and the rail cannot confirm the outcome (503 settlement_pending/unresolved/ledger_unavailable, 409 already_delivered/settlement_in_progress/tx_hash_already_consumed, 402 settlement_ticket_required, an owed ticket, or no answer), the result says `paid: "unknown"` and "Your payment may already have been taken. Do not pay again.", presents no `PaymentRequired`, and carries `structuredContent.recovery` with the rail's ticket. The ticket comes back in `_meta["genesis402/settle-ticket"]` (or `settle_ticket` on `genesis402_call`) and is forwarded only to the rail as `X-SETTLE-TICKET` / `X-OWED-TICKET`.
   - 402 `settlement_failed` (no funds moved) answers with a fresh `PaymentRequired`; other post-payment 402s are plain errors.
   - `accepts` shows only the x402 v2 requirement fields; the reference client now pays Polygon-only and Solana-only quotes.
-  - One forward per payment at a time; rail timeouts 20 s (quote) and 60 s (paid); a recent quote is reused instead of a second unpaid probe.
+  - One forward per payment at a time; rail timeouts 20 s (quote) and 60 s (paid).
   - Hosted: JSON-RPC batches refused, per-IP limit (`MCP_RATE_LIMIT_BURST` 30, `MCP_RATE_LIMIT_PER_MIN` 60), HTTP 413 for bodies over 256 KiB.
   - `GENESIS402_ORIGIN` must be https (http only for loopback). Exact pins on `@x402/*` 2.26.0 and `@modelcontextprotocol/sdk` 1.30.0.
-  - New exports: `SETTLE_TICKET_META_KEY`, `RAIL_TIMEOUTS`, `createPayer`.
+  - New exports: `SETTLE_TICKET_META_KEY`, `RAIL_TIMEOUTS`, `createPayer`, `LOCAL_RECOVERY_WINDOW_MS`.
+- Re-review fixes (2026-10-06):
+  - Local payer (`GENESIS402_LIVE=1`): after "may already have been taken", a retry of the same call within 30 minutes re-sends the payment it signed (with the ticket) and never signs a second one; the result says it re-used the payment.
+  - Answers carrying a settlement tx hash, `tx_hash_invalid`, `authorization_already_used`, and a 3xx after a paid send are "may already have been taken"; pre-settlement `ledger_unavailable` (`charged: false`) is reported as not charged.
+  - A recovery re-send that no longer matches the quote gets the recovery error, never a `PaymentRequired`.
+  - Every paid tool takes `settle_ticket`. No quote reuse: every paid call is matched against a fresh quote.
+  - Hosted per-IP limit keys IPv6 by /64. Exact pins for `viem` 2.56.6 and `zod` 3.25.76.
+  - Copy: no "refund"; unresolved settlements say an operator will follow up at kevan@unykorn.org.
 
 ## 0.3.10 - 2026-10-06
 - Server instructions, the `genesis402_call` description and the listing descriptions say "360+" endpoints instead of a fixed 360 (the live catalog lists 367).

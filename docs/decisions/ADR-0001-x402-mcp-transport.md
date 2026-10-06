@@ -168,3 +168,61 @@ entry or a malformed payment falls back to a fresh probe. After `settlement_fail
 Out of scope, follow-ups: a standard `PAYMENT-RESPONSE` header on the rail's paid 200 (review B Q4, a rail task) and
 the MCP-shaped Bazaar listing (review B Q3, gap M3, needs a rail change because the rail rebuilds `resource` and
 `extensions`).
+
+## Amendment 2 (2026-10-06): re-review fixes
+
+After the re-review of the fixes (`.forge/recheck-c01ce6a..36cb172.md`). Amendment 1 stands except where this
+section replaces it. Status stays Proposed. ADR-0003 governs buyer-facing wording; this amendment aligns with it.
+
+**Post-payment table, rows replaced.**
+
+| Rail answer | MCP answer |
+|---|---|
+| 402 `authorization_already_used` (rail state `not_ours`: spent on-chain, not credited) | may have settled, never `paid: false` (was: plain error, `paid: false`) |
+| 402 other than `settlement_failed` and the pay-first refusals `payment_not_bound` / `payment_not_verified` | may have settled |
+| any status with `tx_hash` or `payment.tx_hash` (e.g. delivery failed and proof released, 400 or 500, `task-server.js:1225`) | may have settled |
+| 400 `tx_hash_invalid` (returned after settlement, `:1145`) | may have settled |
+| 503 `ledger_unavailable` with `charged: false` and no `tx_hash` (pre-settlement, `:1018`) | not charged, `paid: false` (was: may have settled) |
+| 3xx to a paid send (`_meta`, `payment_signature`, local payer after signing) | may have settled; the redirect is still never followed |
+
+**Recovery re-send that no longer matches the quote (re-review M-5).** When a recovery ticket comes with a `_meta`
+payment that does not match the rail's current quote, or with a malformed payment, the answer is the recovery error
+(`recovery_quote_changed` / `invalid_payment_payload`, paid `"unknown"`, the ticket and the HTTP recovery route).
+Never a PaymentRequired, never "nothing was charged", nothing forwarded against the new quote.
+
+**Ticket on every paid tool (re-review M-6).** Every paid tool takes `settle_ticket` as an argument as well as
+`_meta["genesis402/settle-ticket"]`. `@x402/mcp` 2.26.0 builds `_meta` itself (`callToolWithPayment`), so the
+argument is how a standard client sends the ticket on a named tool.
+
+**Quote reuse removed (re-review M-7; replaces Amendment 1 "Consequence item 2").** Every `_meta` payment is matched
+against a fresh unpaid probe; `quoteCacheMs` is gone. Why: within the reuse window a payment for an old price was
+forwarded after the rail re-priced, and the rail's Base relayer accepts up to 2x the price (`_ops_settle_base.cjs:212,
+:326`), so after a price cut a stale quote could overcharge the buyer. The extra unpaid request is the price of never
+forwarding against a stale quote. The original consequence of ADR-0001 ("one extra rail round trip per paid `_meta`
+call") applies again.
+
+**Local payer recovery (re-review I-1).** With `GENESIS402_LIVE=1` calling the tool is paying. After any "may have
+settled" answer to a payment it signed, the server keeps that exact payment and the rail's ticket in memory (never
+logged), per payer, keyed by the rail endpoint and the normalized arguments, with the payTo and amount it paid, for
+`LOCAL_RECOVERY_WINDOW_MS` (30 minutes). A retry of the same call in that window re-sends the kept payment (with the
+ticket) and never signs; if the rail's payTo or amount changed it refuses to sign for that call. The entry is dropped
+when the re-send settles, on `settlement_failed` (no money moved), or when the window ends. The result carries
+`reused_payment: true` and a `reuse_note`. Deviation from the fix brief, recorded: the brief keyed the entry by
+"tool + normalized args + payTo/amount"; here payTo/amount are checked against the entry instead of being part of the
+key, so a re-price can never open a second signature for the same call within the window. The "tool" is the rail
+endpoint, so `genesis402_call` and the dedicated tool share one entry.
+
+**Per-IP limit key (re-review M-8).** IPv4: the full address. IPv6: the /64. IPv4-mapped IPv6: its IPv4. Only the
+first entry of a comma list in `CF-Connecting-IP` counts; a value that is not an IP falls back to the socket address.
+
+**Pins (re-review M-9).** Every runtime dependency is an exact pin: `@x402/core|fetch|evm` 2.26.0, SDK 1.30.0,
+`viem` 2.56.6, `zod` 3.25.76. `npm ci --offline --ignore-scripts` succeeds on a clean copy of the manifests.
+
+**Dedupe is best-effort (re-review Info).** The in-process single-flight key is a hash of the whole payload, so the same
+authorization with one extra top-level field is a different key; only the payer can produce that, and the rail's claim
+lock (`settlement_in_progress`, `_ops_rails.cjs:620-631`) is the real guard.
+
+**Known limitations kept, documented by tests.** A hosted caller's own wallet can sign again on a fresh `callTool`
+after a may-have-settled answer (the message is the only guard; the hosted server holds no key). A redelivery 200
+(`receipt.redelivery_of`, `amount_usd: 0`) is reported PAID with the earlier settlement in `x402/payment-response`.
+A caller already running on the rail host can rotate `CF-Connecting-IP` on the loopback listener.
