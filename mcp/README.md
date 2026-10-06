@@ -22,7 +22,7 @@ public data, web and domain lookups, AI text tools, and multi-chain reads across
 Solana, Bitcoin, Stellar and the XRP Ledger.
 
 Pay only for the call you make: no account, no subscription, no API key.
-Prices from $0.001 per call, shown before you pay. This package pays in USDC on Base via x402 v2.
+Prices from $0.003 per call, shown before you pay. This package pays in USDC on Base via x402 v2.
 
 ## Quote-only by default
 

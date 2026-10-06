@@ -16,7 +16,7 @@
 
 <p align="center">
   <b>360 pay-per-call APIs for AI agents over x402 and MPP.</b><br>
-  USDC on Base · $0.001 to $0.25 a call · no API key · no account.<br>
+  USDC · $0.003 to $0.75 a call · no API key · no account.<br>
   Every response names its sources and carries an evidence hash. A paid call that is not delivered is re-delivered free on retry.
 </p>
 
@@ -124,17 +124,19 @@ Live prices come from the rail's manifest; `genesis402_catalog` shows them. Ever
 
 | Family | Count | Examples | Price |
 |---|---:|---|---|
-| Crypto prices | 72 | `/price/bitcoin`, `/price/ethereum` … | $0.001 |
-| DeFi and markets | 47 | `/defi/yields`, `/defi/stablecoins`, `/defi/chain/base`, `/defi/fees` | $0.002–$0.01 |
-| Chain reads: 10 EVM chains + BTC, SOL, XLM, XRP | 83 | `erc20-balance`, `evm-multi-chain-scan`, `evm-proof`, `xrpl-account`, `stellar-account`, `solana-account`, `btc-utxos` | $0.001–$0.008 |
-| Deterministic compute | 64 | hashes, encodings, ABI encode/decode, EIP-712, merkle, ENS | $0.001–$0.003 |
+| Crypto prices | 72 | `/price/bitcoin`, `/price/ethereum` … | $0.003 |
+| DeFi and markets | 47 | `/defi/yields`, `/defi/stablecoins`, `/defi/chain/base`, `/defi/fees` | $0.003–$0.01 |
+| Chain reads: 10 EVM chains + BTC, SOL, XLM, XRP | 83 | `erc20-balance`, `evm-multi-chain-scan`, `evm-proof`, `xrpl-account`, `stellar-account`, `solana-account`, `btc-utxos` | $0.003–$0.008 |
+| Deterministic compute | 64 | hashes, encodings, ABI encode/decode, EIP-712, merkle, ENS | $0.003 |
 | Due diligence and risk | 10 | `/wallet-brief`, `/token-brief`, `screen-sanctions`, `holder-concentration`, `/risk` | $0.008–$0.25 |
-| Public records | 12 | `/records/sec-financials`, `/records/sec-filings`, `/records/fx-rates`, `/records/treasury-yields`, `/records/vin-decode` | $0.001–$0.01 |
-| Research | 15 | `/research/arxiv-search`, `/research/doi`, `/research/npm-package`, `/research/wiki-summary` | $0.001–$0.003 |
-| Web and domain intelligence | 15 | `/web/whois`, `/web/dns`, `/web/tls-cert`, `/web/email-check`, `/web-extract`, `/summarize-url` | $0.001–$0.004 |
-| Places, time, weather | 10 | `/geo/geocode`, `/geo/weather-forecast`, `/geo/public-holidays` | $0.001–$0.002 |
-| AI on our own GPU | 16 | `/v1/chat/completions` (OpenAI-compatible), `/v1/embeddings`, `/ai/extract`, `/ai/text-to-sql`, `/ai/summarize` | $0.002–$0.01 |
-| Proofs | 2 | `/prove`, `/json-canonical` | $0.001–$0.25 |
+| Public records | 12 | `/records/sec-financials`, `/records/sec-filings`, `/records/fx-rates`, `/records/treasury-yields`, `/records/vin-decode` | $0.003–$0.01 |
+| Research | 15 | `/research/arxiv-search`, `/research/doi`, `/research/npm-package`, `/research/wiki-summary` | $0.003 |
+| Web and domain intelligence | 15 | `/web/whois`, `/web/dns`, `/web/tls-cert`, `/web/email-check`, `/web-extract`, `/summarize-url` | $0.003–$0.004 |
+| Places, time, weather | 10 | `/geo/geocode`, `/geo/weather-forecast`, `/geo/public-holidays` | $0.003 |
+| AI on our own GPU | 16 | `/v1/chat/completions` (OpenAI-compatible), `/v1/embeddings`, `/ai/extract`, `/ai/text-to-sql`, `/ai/summarize` | $0.003–$0.01 |
+| Proofs | 2 | `/prove`, `/json-canonical` | $0.003–$0.25 |
+
+Per-call prices start at $0.003 (floor applied 2026-10-06). The live manifest and `genesis402_catalog` are the authoritative prices.
 
 Full list with schemas and live examples: [catalog](https://twin.unykorn.org/catalog), `/.well-known/x402`, `/openapi.json`.
 
