@@ -324,7 +324,7 @@ export async function runStaging(cfg) {
       const text = r.content.map((c) => c.text || "").join("\n");
       if (!r.isError || !/price_above_cap/.test(text)) throw new Error("expected price_above_cap, got: " + text.slice(0, 200));
       if (guard.signatures.length !== before) throw new Error("a signature was made");
-      record("5b", t5b, "PASS", `${endpoints.capProbe.name} quote refused with price_above_cap at a $${capUsd} cap; nothing signed (the default $0.25 cap does not refuse a $0.25 quote; that path is covered offline)`);
+      record("5b", t5b, "PASS", `${endpoints.capProbe.name} quote refused with price_above_cap at a ${usdOf(atomicOf(capUsd))} cap; nothing signed (the default $0.25 cap does not refuse a $0.25 quote; that path is covered offline)`);
     } finally { await l.close(); restore(); }
   });
 
@@ -337,7 +337,14 @@ export async function runStaging(cfg) {
     if (!lane) return record("6a", t6a, "SKIPPED", "the rail quoted no Polygon lane");
     const parsed = PaymentRequirementsV2Schema.safeParse(lane);
     if (!parsed.success) throw new Error("Polygon accepts entry does not parse: " + parsed.error.message.slice(0, 200));
-    if (!pay) return record("6a", t6a, "SKIPPED", "quote parses; dry run, not paid");
+    if (!pay) {
+      let note = "";
+      if (chain[POLYGON]) {
+        try { const b = await chain[POLYGON].balanceOf(payerAddress); note = `; payer Polygon USDC ${usdOf(b)}, so --pay would ${b >= BigInt(lane.amount) ? "pay" : "skip"} it`; }
+        catch { note = "; Polygon balance not readable right now"; }
+      }
+      return record("6a", t6a, "SKIPPED", "quote parses; dry run, not paid" + note);
+    }
     if (!canPay) return record("6a", t6a, "NOT RUN", "quote parses; preflight failed");
     if (!chain[POLYGON]) return record("6a", t6a, "SKIPPED", "quote parses; no Polygon RPC configured");
     const bal = await chain[POLYGON].balanceOf(payerAddress);
