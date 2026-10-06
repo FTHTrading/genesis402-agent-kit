@@ -4,28 +4,80 @@
 //
 // This process holds NO private key and cannot spend anything. Paid tools return the
 // x402 quote, or forward a payment the caller signed with their own wallet.
+//
+// Limits (review A I-1, M-9). The rail exempts its own egress IP from its paid-request rate limit
+// (task-server.js:73, RATE_LIMIT_EXEMPT_IPS), and this server's calls to the rail leave from that IP, so this
+// server enforces its own limits:
+//   - one JSON-RPC request per POST: batches are refused (-32600), so one HTTP request cannot fan out;
+//   - a per-client-IP token bucket keyed on CF-Connecting-IP (set by Cloudflare in front of the rail, which
+//     passes it through to this loopback listener), else the socket address. MCP_RATE_LIMIT_BURST (default 30)
+//     and MCP_RATE_LIMIT_PER_MIN (default 60), the same defaults as the rail's own paid-request bucket.
+//     A missing, zero, negative or non-numeric value falls back to the default; the limit cannot be switched off;
+//   - bodies over 256 KiB get an HTTP 413 answer (drained up to 1 MiB, then the connection is cut).
 import http from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createServer, loadCatalog, catalogSize, VERSION } from "./core.mjs";
 
 const PORT = Number(process.env.MCP_HTTP_PORT || 3105);
 const MAX_BODY = 256 * 1024;
+const MAX_DRAIN = 1024 * 1024;
+const positive = (v, fallback) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : fallback; };
+const RL_BURST = positive(process.env.MCP_RATE_LIMIT_BURST, 30);
+const RL_PER_MIN = positive(process.env.MCP_RATE_LIMIT_PER_MIN, 60);
 let calls = 0;
+
+// Token bucket per client, LRU-bounded (same shape as the rail's _ops_ratelimit.cjs).
+function bucket({ capacity, perMinute, maxClients = 50000 }) {
+  const perMs = perMinute / 60000;
+  const table = new Map();
+  return function take(client) {
+    const t = Date.now();
+    let b = table.get(client);
+    if (b) { b.tokens = Math.min(capacity, b.tokens + (t - b.at) * perMs); b.at = t; table.delete(client); }
+    else b = { tokens: capacity, at: t };
+    table.set(client, b);
+    while (table.size > maxClients) table.delete(table.keys().next().value);
+    if (b.tokens >= 1) { b.tokens -= 1; return { ok: true }; }
+    return { ok: false, retryAfterSec: Math.max(1, Math.ceil((1 - b.tokens) / perMs / 1000)) };
+  };
+}
+const take = bucket({ capacity: RL_BURST, perMinute: RL_PER_MIN });
+const clientIp = (req) => {
+  const cf = req.headers["cf-connecting-ip"];
+  if (cf) return String(cf).trim().slice(0, 64);
+  return String(req.socket.remoteAddress || "unknown").replace(/^::ffff:/, "");
+};
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
-    let n = 0; const chunks = [];
-    req.on("data", (c) => { n += c.length; if (n > MAX_BODY) { reject(Object.assign(new Error("too_large"), { code: 413 })); req.destroy(); } else chunks.push(c); });
-    req.on("end", () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined); } catch (e) { reject(Object.assign(new Error("bad_json"), { code: 400 })); } });
-    req.on("error", reject);
+    let n = 0; let tooLarge = false; let done = false; const chunks = [];
+    const finish = (fn, v) => { if (!done) { done = true; fn(v); } };
+    req.on("data", (c) => {
+      n += c.length;
+      if (n > MAX_DRAIN) { finish(reject, Object.assign(new Error("too_large"), { code: 413, cut: true })); req.destroy(); return; }
+      if (n > MAX_BODY) { tooLarge = true; chunks.length = 0; return; } // keep draining so the 413 can be read
+      chunks.push(c);
+    });
+    req.on("end", () => {
+      if (tooLarge) return finish(reject, Object.assign(new Error("too_large"), { code: 413 }));
+      try { finish(resolve, chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined); }
+      catch { finish(reject, Object.assign(new Error("bad_json"), { code: 400, rpc: -32700 })); }
+    });
+    req.on("error", (e) => finish(reject, e));
+    req.on("close", () => finish(reject, Object.assign(new Error("closed"), { cut: true })));
   });
 }
+const rpcError = (res, status, code, message, headers = {}) => {
+  if (res.headersSent || res.destroyed) return;
+  res.writeHead(status, { "content-type": "application/json", ...headers });
+  res.end(JSON.stringify({ jsonrpc: "2.0", error: { code, message }, id: null }));
+};
 
 http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Headers", "content-type, mcp-session-id, mcp-protocol-version, accept");
-  res.setHeader("Access-Control-Expose-Headers", "mcp-session-id");
+  res.setHeader("Access-Control-Expose-Headers", "mcp-session-id, retry-after");
   if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
   if (url.pathname === "/mcp/health" || (url.pathname === "/mcp" && req.method === "GET" && !String(req.headers.accept || "").includes("text/event-stream"))) {
     res.writeHead(200, { "content-type": "application/json" });
@@ -33,8 +85,20 @@ http.createServer(async (req, res) => {
   }
   if (url.pathname !== "/mcp") { res.writeHead(404); return res.end(); }
   if (req.method !== "POST") { res.writeHead(405, { allow: "POST, GET, OPTIONS" }); return res.end(); }
+  const lim = take(clientIp(req));
+  if (!lim.ok) {
+    req.resume();
+    return rpcError(res, 429, -32000, "Rate limited: too many requests from this address. Nothing was forwarded or charged. Retry after the time given.", { "retry-after": String(lim.retryAfterSec) });
+  }
   let body;
-  try { body = await readBody(req); } catch (e) { res.writeHead(e.code || 400); return res.end(); }
+  try { body = await readBody(req); }
+  catch (e) {
+    if (e.cut) return;
+    if (e.code === 413) return rpcError(res, 413, -32600, "Request body larger than 256 KiB. Nothing was processed.", { connection: "close" });
+    return rpcError(res, 400, e.rpc || -32600, "Request body is not valid JSON.");
+  }
+  // One JSON-RPC request per POST: a batch would let one HTTP request fan out to many rail calls (review A I-1).
+  if (Array.isArray(body)) return rpcError(res, 400, -32600, "Invalid Request: JSON-RPC batches are not accepted by this server. Send one request per POST.");
   calls++;
   try {
     const server = await createServer({ payer: null, hosted: true });
@@ -45,4 +109,4 @@ http.createServer(async (req, res) => {
   } catch (e) {
     if (!res.headersSent) { res.writeHead(500, { "content-type": "application/json" }); res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32603, message: "internal error" }, id: null })); }
   }
-}).listen(PORT, "127.0.0.1", async () => { await loadCatalog(true); console.log(`[genesis402-mcp-http] 127.0.0.1:${PORT} tools over ${catalogSize()} endpoints`); });
+}).listen(PORT, "127.0.0.1", async () => { await loadCatalog(true); console.log(`[genesis402-mcp-http] 127.0.0.1:${PORT} tools over ${catalogSize()} endpoints (per-IP limit: burst ${RL_BURST}, ${RL_PER_MIN}/min)`); });
