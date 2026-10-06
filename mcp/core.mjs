@@ -96,7 +96,7 @@ const exactAccepts = (challenge) => (Array.isArray(challenge?.accepts) ? challen
   .map((a) => JSON.parse(JSON.stringify(a)));
 const otherLaneNetworks = (challenge) => [...new Set((Array.isArray(challenge?.accepts) ? challenge.accepts : []).filter((a) => a && a.scheme !== "exact" && typeof a.network === "string").map((a) => a.network))];
 
-const HOW_TO_PAY = "Pay with any x402 MCP client: sign one entry of accepts with your own wallet and call this tool again with the PaymentPayload in params._meta[\"x402/payment\"]. Settlement comes back in _meta[\"x402/payment-response\"]. The base64 PAYMENT-SIGNATURE value is also accepted as payment_signature. This server never holds keys and never signs.";
+const HOW_TO_PAY = "Pay with any x402 MCP client: sign one entry of accepts with your own wallet and call this tool again with the PaymentPayload in params._meta[\"x402/payment\"]. Settlement comes back in _meta[\"x402/payment-response\"]. The base64 PAYMENT-SIGNATURE value is also accepted as payment_signature. The hosted server holds no keys; a local server signs only when started with GENESIS402_LIVE=1 and its owner's key.";
 
 // The spec's PaymentRequired object, plus discriminator fields (mode, paid) that keep the tool's
 // outputSchema valid; x402 clients ignore fields they do not know.
