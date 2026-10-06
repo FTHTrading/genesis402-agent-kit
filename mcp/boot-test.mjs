@@ -68,8 +68,12 @@ try {
     params: { name: "genesis402_call", arguments: { endpoint: "evm-multi-chain-scan", params: { address: "0x0000000000000000000000000000000000000000" } } } });
   const quote = await waitFor(6);
   const q = JSON.parse(quote.result.content[0].text);
-  if (quote.result.isError || quote.result.structuredContent?.mode !== "QUOTE_ONLY") throw new Error("quote: structuredContent missing or wrong mode: " + JSON.stringify(quote.result).slice(0, 300));
-  console.log(`\nvalid params -> mode=${q.mode} price=$${q.price?.usd} (nothing signed)`);
+  // x402 MCP transport (coinbase/x402 specs/transports-v2/mcp.md): an unpaid paid call is an isError
+  // result carrying PaymentRequired in structuredContent and, identically, in content[0].text.
+  const sc = quote.result.structuredContent;
+  if (!quote.result.isError || sc?.mode !== "PAYMENT_REQUIRED" || sc?.x402Version !== 2 || !sc?.accepts?.length || quote.result.content[0].text !== JSON.stringify(sc)) throw new Error("payment required: wrong shape: " + JSON.stringify(quote.result).slice(0, 300));
+  if (sc.accepts.some((a) => a.scheme !== "exact")) throw new Error("payment required: a non-exact lane was presented");
+  console.log(`\nvalid params -> x402 PaymentRequired (${sc.accepts.length} exact lanes) price=$${q.price?.usd} (nothing signed)`);
 } catch (e) {
   console.error("BOOT TEST FAILED:", e.message);
   p.kill();

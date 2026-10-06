@@ -2,6 +2,13 @@
 
 All notable changes to `genesis402-mcp`. Dates are UTC. Releases are built and signed on GitHub Actions (SLSA provenance) and published to npm and the MCP Registry by `.github/workflows/release-mcp.yml`.
 
+## 0.4.0 - unreleased (proposed, not published)
+- Paid tools follow the x402 MCP transport (`coinbase/x402` `specs/transports-v2/mcp.md`, commit `dd927a26`). An unpaid call returns `isError: true` with the x402 `PaymentRequired` in `structuredContent` and the same JSON in `content[0].text`. A retry with the `PaymentPayload` in `_meta["x402/payment"]` is forwarded once to the rail in `PAYMENT-SIGNATURE`, and the result carries `_meta["x402/payment-response"]`. Tested with the reference client `@x402/mcp` 2.26.0.
+- `accepts` lists only x402 `exact` lanes, copied as the rail quoted them; pay-first lanes (XRPL, Stellar) are named in `pay_first_lanes_http_only` and stay HTTP-only.
+- A payment is forwarded only to the configured rail origin, only when it matches a lane currently quoted, and never across a redirect (also for `payment_signature`).
+- `payment_signature` and local live mode keep working. `GENESIS402_QUOTE_STYLE=legacy` (or `createServer({ quoteStyle: "legacy" })`) keeps the 0.3.x `QUOTE_ONLY` success result.
+- Offline test suite (`npm run test:offline`) against a local fake rail.
+
 ## 0.3.10 - 2026-10-06
 - Server instructions, the `genesis402_call` description and the listing descriptions say "360+" endpoints instead of a fixed 360 (the live catalog lists 367).
 

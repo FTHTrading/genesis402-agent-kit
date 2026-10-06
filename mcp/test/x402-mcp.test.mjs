@@ -51,8 +51,9 @@ function captureLogs() {
   const out = [];
   const saved = { log: console.log, error: console.error, warn: console.warn, info: console.info, debug: console.debug, so: process.stdout.write, se: process.stderr.write };
   for (const k of ["log", "error", "warn", "info", "debug"]) console[k] = (...a) => { out.push(a.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" ")); };
-  process.stdout.write = function (c, ...r) { out.push(String(c)); return true; };
-  process.stderr.write = function (c, ...r) { out.push(String(c)); return true; };
+  // Record AND pass through: the node:test child reports results over stdout, so swallowing it would hide results.
+  process.stdout.write = function (c, ...r) { out.push(String(c)); return saved.so.call(process.stdout, c, ...r); };
+  process.stderr.write = function (c, ...r) { out.push(String(c)); return saved.se.call(process.stderr, c, ...r); };
   return { text: () => out.join("\n"), restore: () => { Object.assign(console, { log: saved.log, error: saved.error, warn: saved.warn, info: saved.info, debug: saved.debug }); process.stdout.write = saved.so; process.stderr.write = saved.se; } };
 }
 

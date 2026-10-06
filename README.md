@@ -44,7 +44,7 @@ Add this remote to Claude, Cursor, VS Code or any MCP client that speaks streama
 https://twin.unykorn.org/mcp
 ```
 
-The hosted server holds no keys. Free tools (`catalog`, `receipt`) work immediately. Paid tools return the exact price quote, or run with a `payment_signature` you produce with your own wallet.
+The hosted server holds no keys. Free tools (`catalog`, `receipt`) work immediately. Paid tools follow the x402 MCP transport: an unpaid call returns an x402 `PaymentRequired` tool error with the exact price, and a retry carrying your own signed payment in `_meta["x402/payment"]` (or as `payment_signature`) returns the result with settlement in `_meta["x402/payment-response"]`.
 
 ### Local MCP (pays for you, within a cap you set)
 

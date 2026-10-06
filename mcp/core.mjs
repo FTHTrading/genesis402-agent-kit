@@ -2,11 +2,12 @@
 // Used by BOTH transports:
 //   - index.mjs  : stdio (npx genesis402-mcp). Can pay itself with GENESIS402_PAYER_KEY + GENESIS402_LIVE=1.
 //   - http.mjs   : hosted streamable-HTTP endpoint (https://twin.unykorn.org/mcp). Holds NO key, ever.
-//                  It returns the price quote, or forwards a payment the CALLER signed
-//                  (x402 v2 `payment_signature`), so the caller's wallet always pays for itself.
+//                  It answers an unpaid call with an x402 PaymentRequired, and forwards a payment the CALLER
+//                  signed (x402 MCP transport `_meta["x402/payment"]`, or the 0.3.x `payment_signature`
+//                  argument), so the caller's wallet always pays for itself.
 //
 // Safe by default:
-//   - Without a payer, a paid tool only returns the price quote (the 402 challenge). Nothing is signed.
+//   - Without a payment, a paid tool only returns the price (x402 PaymentRequired). Nothing is signed.
 //   - The server sets the price. This client never does; it only decides whether to accept it.
 //   - Prices and paths come from the live /.well-known/x402 manifest, never hardcoded.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -14,11 +15,18 @@ import { z } from "zod";
 import { wrapFetchWithPaymentFromConfig, decodePaymentResponseHeader } from "@x402/fetch";
 import { ExactEvmScheme } from "@x402/evm";
 import { privateKeyToAccount } from "viem/accounts";
+import { isPaymentPayload } from "@x402/core/schemas";
 
 export const VERSION = "0.3.10";
 const ORIGIN = (process.env.GENESIS402_ORIGIN || "https://twin.unykorn.org").replace(/\/$/, "");
 const BASE = "eip155:8453";
 const BASE_USDC = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+const ORIGIN_OF = new URL(ORIGIN).origin;
+// x402 MCP transport keys, as specified in coinbase/x402 specs/transports-v2/mcp.md (commit dd927a26)
+// and exported by the reference package @x402/mcp (MCP_PAYMENT_META_KEY, MCP_PAYMENT_RESPONSE_META_KEY).
+export const PAYMENT_META_KEY = "x402/payment";
+export const PAYMENT_RESPONSE_META_KEY = "x402/payment-response";
+const MAX_PAYLOAD_BYTES = 16 * 1024;
 
 const text = (obj) => ({ content: [{ type: "text", text: typeof obj === "string" ? obj : JSON.stringify(obj, null, 2) }] });
 const fail = (obj) => ({ ...text(obj), isError: true });
@@ -77,16 +85,91 @@ async function preValidate(name, params) {
   } catch { return null; }
 }
 
+// ---------------------------------------------------------------------------
+// x402 MCP transport helpers (spec: coinbase/x402 specs/transports-v2/mcp.md @ dd927a26).
+// ---------------------------------------------------------------------------
+// Only `exact` lanes are presented to MCP clients, each copied verbatim from the rail's quote
+// (amount, asset, payTo, network, extra untouched). Pay-first lanes (scheme "memo-transfer",
+// XRPL and Stellar) are never presented as exact; they stay available over HTTP only.
+const exactAccepts = (challenge) => (Array.isArray(challenge?.accepts) ? challenge.accepts : [])
+  .filter((a) => a && typeof a === "object" && a.scheme === "exact")
+  .map((a) => JSON.parse(JSON.stringify(a)));
+const otherLaneNetworks = (challenge) => [...new Set((Array.isArray(challenge?.accepts) ? challenge.accepts : []).filter((a) => a && a.scheme !== "exact" && typeof a.network === "string").map((a) => a.network))];
+
+const HOW_TO_PAY = "Pay with any x402 MCP client: sign one entry of accepts with your own wallet and call this tool again with the PaymentPayload in params._meta[\"x402/payment\"]. Settlement comes back in _meta[\"x402/payment-response\"]. The base64 PAYMENT-SIGNATURE value is also accepted as payment_signature. This server never holds keys and never signs.";
+
+// The spec's PaymentRequired object, plus discriminator fields (mode, paid) that keep the tool's
+// outputSchema valid; x402 clients ignore fields they do not know.
+function paymentRequiredObject(challenge, url, error, accepts) {
+  const r = challenge?.resource && typeof challenge.resource === "object" ? challenge.resource : {};
+  const resource = { url: typeof r.url === "string" && r.url ? r.url : url, mimeType: typeof r.mimeType === "string" ? r.mimeType : "application/json" };
+  if (typeof r.description === "string") resource.description = r.description;
+  const other = otherLaneNetworks(challenge);
+  return {
+    x402Version: 2, error, resource, accepts,
+    mode: "PAYMENT_REQUIRED", paid: false, price: baseQuote({ accepts }),
+    how_to_pay: HOW_TO_PAY,
+    ...(other.length ? { pay_first_lanes_http_only: other } : {})
+  };
+}
+// isError result carrying PaymentRequired in structuredContent and, identically, in content[0].text.
+const paymentRequiredResult = (obj) => ({ content: [{ type: "text", text: JSON.stringify(obj) }], structuredContent: obj, isError: true });
+function paymentRequired(challenge, url, error) {
+  const accepts = exactAccepts(challenge);
+  if (!accepts.length) return fail({ error: "no_exact_lane", paid: false, message: "The rail quoted no x402 exact lane for this endpoint, so it cannot be paid over MCP. Nothing was charged.", pay_first_lanes_http_only: otherLaneNetworks(challenge), resource: url });
+  return paymentRequiredResult(paymentRequiredObject(challenge, url, error, accepts));
+}
+
+// Structural check only; the rail verifies the signature and rebuilds the amount from its own price table.
+function payloadProblem(p) {
+  if (!p || typeof p !== "object" || Array.isArray(p)) return "not an object";
+  let size; try { size = Buffer.byteLength(JSON.stringify(p), "utf8"); } catch { return "not serialisable"; }
+  if (size > MAX_PAYLOAD_BYTES) return `larger than ${MAX_PAYLOAD_BYTES} bytes`;
+  if (p.x402Version !== 2) return "x402Version must be 2";
+  if (!isPaymentPayload(p)) return "not an x402 v2 PaymentPayload (x402Version, accepted, payload)";
+  if (p.accepted.scheme !== "exact") return "only scheme exact is payable over MCP";
+  return null;
+}
+// Same rule as the reference server (x402ResourceServer.findMatchingRequirements): every field except
+// `extra` must be deep-equal, and the quoted `extra` must be contained in the accepted one.
+const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
+const same = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+const subset = (want, got) => want == null || (!!got && typeof got === "object" && Object.keys(want).every((k) => same(want[k], got[k])));
+function matchAccepted(accepts, accepted) {
+  const { extra: ae, ...ac } = accepted;
+  return accepts.find((q) => { const { extra: qe, ...qc } = q; return same(qc, ac) && subset(qe, ae); }) || null;
+}
+// SettleResponse for _meta["x402/payment-response"]: the rail's PAYMENT-RESPONSE header when it sends one,
+// otherwise built from the paid body's receipt (the rail returns receipt.tx_hash and receipt.payer).
+function settlementOf(res, body, network) {
+  const pr = res.headers.get("payment-response") || res.headers.get("x-payment-response");
+  if (pr) { try { const d = decodePaymentResponseHeader(pr); if (d && typeof d === "object" && "success" in d) return d; } catch {} }
+  const rc = body && body.receipt;
+  if (rc && typeof rc.tx_hash === "string" && rc.tx_hash) return { success: true, transaction: rc.tx_hash, network, ...(typeof rc.payer === "string" && rc.payer ? { payer: rc.payer } : {}) };
+  return null;
+}
+const withPaymentResponse = (result, settle) => (settle ? { ...result, _meta: { [PAYMENT_RESPONSE_META_KEY]: settle } } : result);
+const isRedirect = (res) => res.status >= 300 && res.status < 400;
+const redirectRefused = (status) => fail({ error: "rail_redirect_refused", status, paid: false, message: "The rail answered with a redirect. This server never follows a redirect, so the request and any payment were not sent to another address." });
+// Defense in depth: the URL a payment is sent to is always on the configured rail origin.
+const railUrl = (name) => { const u = new URL(ORIGIN + pathOf(name)); if (u.origin !== ORIGIN_OF) throw new Error("endpoint path resolves outside the configured rail origin"); return u.href; };
+
 // payer: { paidFetch, maxUsd } for the local stdio server with its own key, or null.
-// paymentSignature: an x402 v2 payment the CALLER signed for this exact quote (hosted mode).
-async function callPaid(name, params, payer, paymentSignature) {
-  const url = ORIGIN + pathOf(name);
-  const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ params }) };
+// paymentSignature: an x402 v2 payment the CALLER signed (0.3.x `payment_signature` argument).
+// payment: the CALLER's PaymentPayload from _meta["x402/payment"] (x402 MCP transport), or undefined.
+// quoteStyle: "x402" (default) answers an unpaid call with PaymentRequired; "legacy" keeps the 0.3.x QUOTE_ONLY result.
+async function callPaid(name, params, { payer = null, paymentSignature, payment, quoteStyle = "x402" } = {}) {
+  let url;
+  try { url = railUrl(name); } catch (e) { return fail({ error: "bad_endpoint_path", endpoint: name, message: e.message }); }
+  // redirect: "manual" on every request: a payment header is never carried to another address.
+  const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ params }), redirect: "manual" };
+  if (payment !== undefined && paymentSignature) return fail({ error: "two_payments", paid: false, message: "Send the payment once: in _meta[\"x402/payment\"] or as payment_signature, not both. Nothing was forwarded." });
   const invalid = await preValidate(name, params);
   if (invalid) return fail({ error: "invalid_input", endpoint: name, message: invalid.message, checked_by: "free /__validate - nothing was charged and no quote was requested" });
 
   if (paymentSignature) {
     const res = await fetch(url, { ...init, headers: { ...init.headers, "PAYMENT-SIGNATURE": paymentSignature, "X-PAYMENT": paymentSignature } });
+    if (isRedirect(res)) return redirectRefused(res.status);
     const body = await res.json().catch(() => null);
     let settlement = null; const pr = res.headers.get("payment-response") || res.headers.get("x-payment-response");
     if (pr) { try { settlement = decodePaymentResponseHeader(pr); } catch {} }
@@ -94,12 +177,17 @@ async function callPaid(name, params, payer, paymentSignature) {
   }
 
   const probe = await fetch(url, init);
+  if (isRedirect(probe)) return redirectRefused(probe.status);
   const probeBody = await probe.json().catch(() => null);
   if (probe.status !== 402) return probe.ok ? ok({ mode: "FREE", paid: false, result: probeBody }) : fail({ status: probe.status, ...probeBody });
   const challenge = decodeChallenge(probe, probeBody);
-  const quote = baseQuote(challenge);
 
+  // A caller-supplied payment always wins over a local payer: this server never spends for a caller who paid.
+  if (payment !== undefined) return forwardMetaPayment(url, init, challenge, payment);
+
+  const quote = baseQuote(challenge);
   if (!payer) {
+    if (quoteStyle !== "legacy") return paymentRequired(challenge, url, "Payment required to access this tool");
     return ok({
       mode: "QUOTE_ONLY", paid: false, resource: url, price: quote,
       also_accepted_networks: (challenge?.accepts || []).map((a) => a.network),
@@ -113,10 +201,38 @@ async function callPaid(name, params, payer, paymentSignature) {
   let res;
   try { res = await payer.paidFetch(url, init); }
   catch (e) { return fail({ error: "payment_not_made", message: String(e?.message || e).slice(0, 300), quote, cap_usd: payer.maxUsd }); }
+  if (isRedirect(res)) return redirectRefused(res.status);
   const body = await res.json().catch(() => null);
+  if (!res.ok) return fail({ status: res.status, paid: false, ...body });
   let settlement = null; const pr = res.headers.get("payment-response") || res.headers.get("x-payment-response");
   if (pr) { try { settlement = decodePaymentResponseHeader(pr); } catch {} }
-  return res.ok ? ok({ mode: "PAID", paid: true, price: quote, settlement, result: body }) : fail({ status: res.status, paid: false, ...body });
+  return withPaymentResponse(ok({ mode: "PAID", paid: true, price: quote, settlement, result: body }), settlementOf(res, body, quote.network));
+}
+
+// x402 MCP transport: validate the caller's PaymentPayload, match it to a currently quoted exact lane,
+// forward it once to the configured rail in PAYMENT-SIGNATURE (base64 JSON), and map the answer back.
+// The payload is never logged and never echoed into a result.
+async function forwardMetaPayment(url, init, challenge, payment) {
+  const problem = payloadProblem(payment);
+  if (problem) return paymentRequired(challenge, url, `Invalid payment payload: ${problem}. It was not forwarded and nothing was charged.`);
+  const matched = matchAccepted(exactAccepts(challenge), payment.accepted);
+  if (!matched) return paymentRequired(challenge, url, "No matching payment requirements found: the payment's accepted lane is not one this tool currently quotes. It was not forwarded and nothing was charged.");
+  let res;
+  try { res = await fetch(url, { ...init, headers: { ...init.headers, "PAYMENT-SIGNATURE": Buffer.from(JSON.stringify(payment), "utf8").toString("base64") } }); }
+  catch { return fail({ error: "rail_unreachable", paid: false, message: "The rail could not be reached. The same payment may be re-sent unchanged." }); }
+  if (isRedirect(res)) return redirectRefused(res.status);
+  const body = await res.json().catch(() => null);
+  if (res.ok) {
+    const settle = settlementOf(res, body, matched.network);
+    return withPaymentResponse(ok({ mode: "PAID", paid: true, price: null, settlement: settle, result: body }), settle);
+  }
+  if (res.status === 402) {
+    const reason = [body?.error, body?.reason, body?.message].filter((x) => typeof x === "string" && x).join(": ") || "payment not accepted";
+    const fresh = decodeChallenge(res, body);
+    if (exactAccepts(fresh).length) return paymentRequired(fresh, url, `Payment rejected by the rail: ${reason}`);
+    return fail({ error: "payment_rejected", status: 402, paid: false, reason });
+  }
+  return fail({ status: res.status, paid: false, ...(body && typeof body === "object" && !Array.isArray(body) ? body : {}) });
 }
 
 export function localPayerFromEnv() {
@@ -145,15 +261,19 @@ const QUOTE = z.object({
   network: z.string().describe("CAIP-2 network id of the lane, eip155:8453 (Base).")
 });
 const PAID_OUTPUT = {
-  mode: z.enum(["QUOTE_ONLY", "PAID", "FREE"]).describe("QUOTE_ONLY: price quote only, nothing signed or charged. PAID: the call was paid and result holds the data. FREE: the endpoint answered without payment."),
+  mode: z.enum(["PAYMENT_REQUIRED", "QUOTE_ONLY", "PAID", "FREE"]).describe("PAYMENT_REQUIRED: an x402 PaymentRequired (isError result), nothing signed or charged. QUOTE_ONLY: legacy 0.3.x price quote. PAID: the call was paid and result holds the data. FREE: the endpoint answered without payment."),
   paid: z.boolean().describe("true only when a payment was settled for this call."),
-  price: QUOTE.nullable().optional().describe("The Base USDC quote. Present on QUOTE_ONLY and on PAID calls made by a local payer; null when the rail offered no Base USDC lane or the caller signed the payment."),
-  resource: z.string().optional().describe("QUOTE_ONLY: the full URL of the paid resource."),
+  price: QUOTE.nullable().optional().describe("The Base USDC quote. Present on PAYMENT_REQUIRED, QUOTE_ONLY and on PAID calls made by a local payer; null when the rail offered no Base USDC lane or the caller signed the payment."),
+  resource: z.union([z.string(), z.object({ url: z.string(), description: z.string().optional(), mimeType: z.string().optional() })]).optional().describe("PAYMENT_REQUIRED: the x402 ResourceInfo { url, description, mimeType }. QUOTE_ONLY: the full URL of the paid resource."),
+  x402Version: z.number().int().optional().describe("PAYMENT_REQUIRED: x402 protocol version, 2."),
+  error: z.string().optional().describe("PAYMENT_REQUIRED: why payment is required, or why a payment was not accepted."),
+  accepts: z.array(z.record(z.any())).optional().describe("PAYMENT_REQUIRED: x402 PaymentRequirements, scheme exact only, exactly as the rail quoted them (amount in atomic units, asset, payTo, network)."),
+  pay_first_lanes_http_only: z.array(z.string()).optional().describe("PAYMENT_REQUIRED: networks the rail also takes as pay-first transfers (not x402 exact). Payable over HTTP at resource.url only, never over MCP."),
   also_accepted_networks: z.array(z.string()).optional().describe("QUOTE_ONLY: every network the 402 challenge accepts."),
   what_you_get: z.string().optional().describe("QUOTE_ONLY: the rail's description of what the payment buys."),
   payment_required_b64: z.string().nullable().optional().describe("QUOTE_ONLY: the raw base64 PAYMENT-REQUIRED header, to sign with any x402 v2 client."),
-  how_to_pay: z.string().optional().describe("QUOTE_ONLY: how to sign and resend the call."),
-  settlement: z.any().optional().describe("PAID: decoded PAYMENT-RESPONSE settlement (transaction hash, network, payer), or null if the rail sent none."),
+  how_to_pay: z.string().optional().describe("PAYMENT_REQUIRED or QUOTE_ONLY: how to sign and resend the call."),
+  settlement: z.any().optional().describe("PAID: settlement (success, transaction hash, network, payer), also returned in _meta[\"x402/payment-response\"]; null if none could be read."),
   result: z.any().optional().describe("PAID or FREE: the endpoint's JSON result.")
 };
 const CATALOG_OUTPUT = {
@@ -270,24 +390,26 @@ const TITLES = {
   genesis402_summarize: "Summarize text", genesis402_answer_from_text: "Answer a question from a document",
   genesis402_translate: "Translate text", genesis402_paper_search: "Search scholarly papers"
 };
-const PAY_FLOW = "Payment: call once without payment_signature to get the exact price quote (nothing is charged or signed), then call again with the signed payment to receive the result and settlement details.";
-const PAY_ARG = { payment_signature: z.string().max(8000).optional().describe("Optional. An x402 v2 payment you signed for this call's quote (the PAYMENT-SIGNATURE header value). Omit to get the price quote first; nothing is charged without it.") };
+const PAY_FLOW = "Payment (x402 MCP transport): called without payment it returns an x402 PaymentRequired error result with the exact price (nothing is charged or signed); call again with your signed PaymentPayload in _meta[\"x402/payment\"] to receive the result, with settlement in _meta[\"x402/payment-response\"].";
+const PAY_ARG = { payment_signature: z.string().max(8000).optional().describe("Optional, for clients that cannot set _meta. An x402 v2 payment you signed for this call's price (the base64 PAYMENT-SIGNATURE header value). Prefer _meta[\"x402/payment\"]. Omit to get the price first; nothing is charged without a payment.") };
 
 const INSTRUCTIONS = [
   "Genesis402 by UnyKorn: 360+ pay-per-call data and tool endpoints for agents, settled per call in USDC on Base over x402 ($0.001 to $0.25 each). No accounts or API keys.",
   "Pick a tool: use a dedicated genesis402_* tool when one fits (counterparty checks on a company and its parents, sanctions screening of names or addresses, company lookup, multi-chain balances, DeFi yields, SEC financials, email and domain checks, web page text, JSON extraction, summaries, answers from a document, translation, scholarly paper search, signed proofs). For anything else, search genesis402_catalog (free) by keyword, then call the endpoint by name with genesis402_call.",
-  "Payment: genesis402_catalog and genesis402_receipt are free. Every other tool, called without payment_signature, returns the exact price quote and charges nothing. Show the price to the user before paying. To pay, sign an x402 v2 payment for that quote with the user's own wallet and call the same tool again with payment_signature. A local server started with GENESIS402_LIVE=1 pays by itself, up to GENESIS402_MAX_USD per call.",
+  "Payment: genesis402_catalog and genesis402_receipt are free. Every other tool, called without payment, returns an x402 PaymentRequired tool error (isError, x402Version 2, accepts) with the exact price, and charges nothing. Show the price to the user before paying. To pay, sign one entry of accepts with the user's own wallet and call the same tool again with the PaymentPayload in _meta[\"x402/payment\"] (standard x402 MCP clients do this), or pass the base64 PAYMENT-SIGNATURE value as payment_signature. Settlement comes back in _meta[\"x402/payment-response\"]. A local server started with GENESIS402_LIVE=1 pays by itself, up to GENESIS402_MAX_USD per call.",
   "Parameters are validated for free before any quote, so fix invalid_input errors before asking for payment. Risk and sanctions outputs are heuristic signals from public data, not KYC, compliance determinations, legal or investment advice; say so when you relay them."
 ].join("\n\n");
 
-export async function createServer({ payer = null, hosted = false } = {}) {
+const paymentOf = (extra) => { const m = extra && extra._meta; return m && typeof m === "object" && Object.prototype.hasOwnProperty.call(m, PAYMENT_META_KEY) ? m[PAYMENT_META_KEY] : undefined; };
+
+export async function createServer({ payer = null, hosted = false, quoteStyle = process.env.GENESIS402_QUOTE_STYLE === "legacy" ? "legacy" : "x402" } = {}) {
   await loadCatalog();
   const server = new McpServer({ name: "genesis402", title: "Genesis402 by UnyKorn", version: VERSION }, { instructions: INSTRUCTIONS });
   const ro = { readOnlyHint: true, openWorldHint: true };
   server.registerTool("genesis402_catalog", { title: "List endpoints and prices (free)", description: "Free, no payment, read-only. Lists Genesis402 endpoints with name, HTTP path, USD price, title and parameter schema, read from the rail's live /.well-known/x402 manifest (refreshed every 10 minutes). Use it to find an endpoint that has no dedicated genesis402_* tool, then pass its exact name and parameters to genesis402_call. Filter by keyword to keep the list short (e.g. \"defi\", \"sec\", \"wiki\"); with no filter it returns every endpoint, up to 400. Returns the rail origin, total endpoint count, number matched, the current payer mode (QUOTE_ONLY, HOSTED or LIVE with its cap) and the matching endpoints.", inputSchema: { filter: z.string().max(60).optional().describe("Optional keyword to narrow the list, matched against endpoint name, title and tags, e.g. \"defi\", \"sec\", \"price\". Omit for all endpoints.") }, outputSchema: CATALOG_OUTPUT, annotations: ro }, async ({ filter }) => {
     await loadCatalog(); const f = (filter || "").toLowerCase();
     const rows = [...CATALOG.values()].filter((s) => !f || `${s.name} ${s.title || ""} ${(s.tags || []).join(" ")}`.toLowerCase().includes(f)).map((s) => ({ name: s.name, path: pathOf(s.name), price_usd: priceOf(s.name), title: s.title, parameters: s.parameters }));
-    return ok({ origin: ORIGIN, total_endpoints: CATALOG.size, matched: rows.length, payer_mode: payer ? `LIVE (cap $${payer.maxUsd})` : hosted ? "HOSTED: quote, or pay with your own signed payment_signature" : "QUOTE_ONLY", endpoints: rows.slice(0, 400) });
+    return ok({ origin: ORIGIN, total_endpoints: CATALOG.size, matched: rows.length, payer_mode: payer ? `LIVE (cap $${payer.maxUsd})` : hosted ? "HOSTED: x402 PaymentRequired, pay with your own signed _meta[\"x402/payment\"] or payment_signature" : "QUOTE_ONLY", endpoints: rows.slice(0, 400) });
   });
   server.registerTool("genesis402_receipt", { title: "Look up a receipt (free)", description: "Free, no payment, read-only and idempotent. Fetches one receipt by id from the rail's public receipts feed (twin.unykorn.org/receipts) to confirm that a paid call was settled and delivered. Use after any paid call, or to check a genesis402_prove receipt, using the receipt id returned with that result. It does not list or search receipts; you need the exact id. Returns the receipt exactly as published: the task called, amount in USD, payment rail, settlement transaction hash, settler, payer and timestamp. An unknown id returns an error with HTTP status 404; nothing is charged either way.", inputSchema: { receipt_id: z.string().min(4).max(80).describe("The receipt id exactly as returned with a paid call result or by genesis402_prove, 4 to 80 characters.") }, outputSchema: RECEIPT_OUTPUT, annotations: ro }, async ({ receipt_id }) => {
     const r = await fetch(`${ORIGIN}/receipts/${encodeURIComponent(receipt_id)}`);
@@ -295,14 +417,14 @@ export async function createServer({ payer = null, hosted = false } = {}) {
     const receipt = await r.json().catch(() => null);
     return receipt && typeof receipt === "object" && !Array.isArray(receipt) ? ok({ receipt_id, receipt }) : fail({ error: "malformed_receipt", receipt_id });
   });
-  server.registerTool("genesis402_call", { title: "Call any endpoint", description: `Calls any of the ${CATALOG.size || "360+"} Genesis402 endpoints by name (DeFi, SEC filings, research, web/domain intel, AI text tools, multi-chain reads). Prices $0.001-$0.25 USDC on Base. Use for any endpoint without a dedicated tool; look up the name and parameters with genesis402_catalog first. Parameters are validated for free before any quote. Without payment_signature (or a local payer) it returns the exact price quote and signs nothing; with payment it returns the result plus the settlement details.`, inputSchema: { endpoint: z.string().min(2).max(64).describe("Endpoint name exactly as listed by genesis402_catalog, e.g. \"defi-yields\" or \"wallet-brief\" (a leading slash is ignored)."), params: z.record(z.any()).optional().describe("Parameters for that endpoint as an object, matching the parameter schema shown in genesis402_catalog. Omit if the endpoint takes none."), ...PAY_ARG }, outputSchema: PAID_OUTPUT, annotations: { readOnlyHint: false, openWorldHint: true } }, async ({ endpoint, params, payment_signature }) => {
+  server.registerTool("genesis402_call", { title: "Call any endpoint", description: `Calls any of the ${CATALOG.size || "360+"} Genesis402 endpoints by name (DeFi, SEC filings, research, web/domain intel, AI text tools, multi-chain reads). Prices $0.001-$0.25 USDC on Base. Use for any endpoint without a dedicated tool; look up the name and parameters with genesis402_catalog first. Parameters are validated for free before any quote. Without payment (or a local payer) it returns an x402 PaymentRequired error result with the exact price and signs nothing; with a payment in _meta[\"x402/payment\"] (or payment_signature) it returns the result plus the settlement details.`, inputSchema: { endpoint: z.string().min(2).max(64).describe("Endpoint name exactly as listed by genesis402_catalog, e.g. \"defi-yields\" or \"wallet-brief\" (a leading slash is ignored)."), params: z.record(z.any()).optional().describe("Parameters for that endpoint as an object, matching the parameter schema shown in genesis402_catalog. Omit if the endpoint takes none."), ...PAY_ARG }, outputSchema: PAID_OUTPUT, annotations: { readOnlyHint: false, openWorldHint: true } }, async ({ endpoint, params, payment_signature }, extra) => {
     await loadCatalog(); const name = String(endpoint).replace(/^\//, "");
     if (CATALOG_OK && !CATALOG.has(name)) return fail({ error: "unknown_endpoint", endpoint: name, did_you_mean: [...CATALOG.keys()].filter((k) => k.includes(name) || name.includes(k)).slice(0, 8) });
-    return callPaid(name, params || {}, payer, payment_signature);
+    return callPaid(name, params || {}, { payer, paymentSignature: payment_signature, payment: paymentOf(extra), quoteStyle });
   });
   for (const [tool, endpoint, blurb, schema] of NAMED) {
     if (CATALOG_OK && !CATALOG.has(endpoint)) continue;
-    server.registerTool(tool, { title: TITLES[tool] || tool, description: `${priceTag(endpoint)}. ${blurb} ${PAY_FLOW}`, inputSchema: { ...schema, ...PAY_ARG }, outputSchema: PAID_OUTPUT, annotations: { readOnlyHint: false, openWorldHint: true } }, async ({ payment_signature, ...p }) => callPaid(endpoint, p, payer, payment_signature));
+    server.registerTool(tool, { title: TITLES[tool] || tool, description: `${priceTag(endpoint)}. ${blurb} ${PAY_FLOW}`, inputSchema: { ...schema, ...PAY_ARG }, outputSchema: PAID_OUTPUT, annotations: { readOnlyHint: false, openWorldHint: true } }, async ({ payment_signature, ...p }, extra) => callPaid(endpoint, p, { payer, paymentSignature: payment_signature, payment: paymentOf(extra), quoteStyle }));
   }
   return server;
 }

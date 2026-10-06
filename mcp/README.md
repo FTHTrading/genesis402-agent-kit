@@ -39,10 +39,19 @@ The rail sets the price. This client never does; it only decides whether to acce
 Connect any MCP client that supports streamable HTTP to **https://twin.unykorn.org/mcp**. It
 exposes the same 22 tools over every endpoint in the catalog.
 
-- Hosted MCP endpoint at https://twin.unykorn.org/mcp: it holds no keys. A paid tool returns the
-  exact x402 quote.
-- To pay, sign an x402 v2 payment for that quote with your own wallet (for example `@x402/fetch`
-  or a CDP/AgentKit wallet) and call the tool again with `payment_signature`.
+- Hosted MCP endpoint at https://twin.unykorn.org/mcp: it holds no keys and never signs.
+- Payment follows the x402 MCP transport
+  ([`coinbase/x402` `specs/transports-v2/mcp.md`](https://github.com/coinbase/x402/blob/main/specs/transports-v2/mcp.md)).
+  An unpaid call to a paid tool returns a tool error (`isError: true`) whose `structuredContent`
+  is the x402 `PaymentRequired` (`x402Version: 2`, `accepts`), with the same JSON in `content[0].text`.
+- To pay, sign one entry of `accepts` with your own wallet and call the tool again with the
+  `PaymentPayload` in `params._meta["x402/payment"]`. Standard x402 MCP clients such as `@x402/mcp`
+  do this for you. Settlement comes back in `_meta["x402/payment-response"]`.
+- `accepts` lists only x402 `exact` lanes (USDC on Base, and Polygon or Solana when quoted), copied
+  as the rail quoted them. The rail's pay-first lanes (XRPL, Stellar) are named in
+  `pay_first_lanes_http_only` and are payable over HTTP only.
+- Clients that cannot set `_meta` can still pass the base64 `PAYMENT-SIGNATURE` value as the
+  `payment_signature` argument.
 - Health check: https://twin.unykorn.org/mcp/health
 
 ## Install (local, stdio)
@@ -114,8 +123,9 @@ client advertising a stale number.
 
 1. **Free validation.** Parameters go to the rail's free `/__validate` first. Bad input is
    refused before a quote is even requested.
-2. **Free quote.** An unpaid request returns the 402 challenge with the price.
-3. **Payment**, only in live mode, only under your cap, through the standard x402 v2 client.
+2. **Free price.** An unpaid call returns an x402 `PaymentRequired` tool error with the price.
+3. **Payment**: your own x402 MCP client retries with `_meta["x402/payment"]`; or, in local live
+   mode only and only under your cap, this server pays through the standard x402 v2 client.
 4. **Result and receipt.** A signed receipt for every paid call, listed on the rail's public
    [receipts feed](https://twin.unykorn.org/receipts).
 
@@ -138,6 +148,7 @@ One payment buys exactly one execution; re-presenting it returns 409.
 | `GENESIS402_LIVE` | unset | `1` enables payment. Anything else is quote-only. |
 | `GENESIS402_PAYER_KEY` | unset | Private key that funds calls. Required for live mode. |
 | `GENESIS402_MAX_USD` | `0.25` | Hard cap per call, checked against the quote and again when signing. Quotes above it are refused; a zero, negative or non-numeric value keeps the server quote-only. |
+| `GENESIS402_QUOTE_STYLE` | unset | `legacy` answers an unpaid call with the 0.3.x success result (`mode: "QUOTE_ONLY"`) instead of the x402 `PaymentRequired` tool error. |
 
 ## Community
 
