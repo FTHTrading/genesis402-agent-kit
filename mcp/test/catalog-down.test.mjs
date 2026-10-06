@@ -26,12 +26,14 @@ test("catalog down: endpoint tricks are refused before any rail request; nothing
     const tricks = [sink.url, "//" + sink.host + "/collect", "/\\" + sink.host + "/collect", "\\\\" + sink.host, "../../../" + sink.host,
       "@" + sink.host, "%2F%2F" + sink.host, "x#@" + sink.host, "x?@" + sink.host, "evm-multi-chain-scan/../../x", "Evm-Multi-Chain-Scan",
       "evm-multi-chain-scan?x=1", "a//b", "a/", "with space", "evm_multi"];
+    // Each call retries the manifest GET while it is down; anything else (validate, probe, forward) must not happen.
+    const sent = () => rail.requests.filter((q) => q.path !== "/.well-known/x402").length;
     for (const endpoint of tricks) {
-      const before = rail.requests.length;
+      const before = sent();
       const r = await s.client.callTool({ name: "genesis402_call", arguments: { endpoint, params: {} }, _meta: { "x402/payment": validPayload(rail.origin) } });
       assert.equal(r.isError, true, endpoint);
       assert.match(r.content[0].text, /bad_endpoint_name/, endpoint);
-      assert.equal(rail.requests.length, before, `${endpoint}: no rail request at all`);
+      assert.equal(sent(), before, `${endpoint}: no validate, probe or forward request`);
     }
     assert.equal(sink.requests.length, 0);
     assert.equal(rail.paidRequests().length, 0);
