@@ -97,14 +97,20 @@ test("the hosted process never logs the signature", () => {
   assert.ok(!hosted.logs.includes(SIG.slice(2, 50)));
 });
 
+// The default refills 60 a minute (1 per second), so a few extra requests may pass while the loop runs.
+async function burstStatuses(h, ip, n = 45) {
+  const statuses = [];
+  for (let i = 0; i < n; i++) { const r = await h.post(init(i + 1), { ip }); statuses.push(r.status); await r.arrayBuffer(); if (r.status === 429) break; }
+  return statuses;
+}
 test("default per-IP limit is a burst of 30 (then 429), with no configuration", async () => {
   const r2 = await startFakeRail();
   const h = await startHosted(r2, { MCP_RATE_LIMIT_BURST: undefined, MCP_RATE_LIMIT_PER_MIN: undefined });
   try {
-    const statuses = [];
-    for (let i = 0; i < 31; i++) { const r = await h.post(init(i + 1), { ip: "10.9.9.9" }); statuses.push(r.status); await r.arrayBuffer(); }
+    const statuses = await burstStatuses(h, "10.9.9.9");
     assert.ok(statuses.slice(0, 30).every((s) => s === 200), statuses.join(","));
-    assert.equal(statuses[30], 429);
+    assert.equal(statuses.at(-1), 429, statuses.join(","));
+    assert.ok(statuses.length <= 36, "the burst is about 30, not unlimited: " + statuses.length);
   } finally { h.stop(); await r2.close(); }
 });
 
@@ -112,8 +118,8 @@ test("an invalid limit configuration never disables the limit (falls back to the
   const r2 = await startFakeRail();
   const h = await startHosted(r2, { MCP_RATE_LIMIT_BURST: "0", MCP_RATE_LIMIT_PER_MIN: "abc" });
   try {
-    const statuses = [];
-    for (let i = 0; i < 31; i++) { const r = await h.post(init(i + 1), { ip: "10.9.9.8" }); statuses.push(r.status); await r.arrayBuffer(); }
-    assert.equal(statuses[30], 429);
+    const statuses = await burstStatuses(h, "10.9.9.8");
+    assert.equal(statuses.at(-1), 429, statuses.join(","));
+    assert.ok(statuses.length <= 36, "fell back to the default burst: " + statuses.length);
   } finally { h.stop(); await r2.close(); }
 });
