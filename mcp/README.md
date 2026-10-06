@@ -55,7 +55,7 @@ exposes the same 22 tools over every endpoint in the catalog.
 - If a payment was sent and the rail cannot confirm the outcome (settlement pending, already delivered,
   owed after a failed delivery, or no answer), the result is a tool error with `paid: "unknown"`,
   `payment_status: "may_have_settled"` and the message "Your payment may already have been taken. Do not pay
-  again." It carries no `PaymentRequired`, so a paying client does not sign again. `structuredContent.recovery`
+  again." It carries no `PaymentRequired`, so a client that sends the recovery ticket does not sign again. `structuredContent.recovery`
   holds the rail's recovery ticket and `how_to_recover`: call the tool again with the SAME payment and the
   ticket in `_meta["genesis402/settle-ticket"]` (or `settle_ticket` on `genesis402_call`). The ticket is sent
   only to the rail.

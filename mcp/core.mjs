@@ -185,12 +185,16 @@ const railUrl = (name) => { const u = new URL(ORIGIN + pathOf(name)); if (u.orig
 // The rail answers a forwarded payment with one of (fth-x402-site task-server.js, release-1006b):
 //   2xx with receipt                                  settled and delivered
 //   402 settlement_failed (:1108)                     "no funds moved"                 -> PaymentRequired re-quote
-//   402 authorization_already_used / payment_not_bound / other                        -> plain error, no PaymentRequired
-//   402 settlement_ticket_required (:1108)            an earlier request submitted it  -> may have settled
+//   402 payment_not_bound / payment_not_verified      pay-first refusals, never reached over MCP -> plain error
+//   402 authorization_already_used (:1108)            spent on-chain, not credited     -> may have settled
+//   402 settlement_ticket_required (:1108) / other    an earlier request submitted it  -> may have settled
 //   503 settlement_pending / settlement_unresolved    with settle_ticket (:1096)       -> may have settled
-//   503 ledger_unavailable                            (:1141; also used pre-settlement) -> may have settled
+//   503 ledger_unavailable with tx_hash (:1141)       received, not recorded           -> may have settled
+//   503 ledger_unavailable, charged:false, no tx_hash (:1018) refused before settlement -> not charged
 //   409 settlement_in_progress (:1086) / tx_hash_already_consumed (:1150) / already_delivered (:1194) -> may have settled
-//   500 (or 400) with payment.owed_ticket             paid, not delivered (:1228)      -> may have settled
+//   any status with tx_hash or payment.tx_hash        money moved (:1141, :1225-1228)  -> may have settled
+//   400 tx_hash_invalid (:1145)                       returned after settlement        -> may have settled
+//   3xx                                               reached the rail, not followed   -> may have settled
 //   no answer at all after the payment left           unknown                          -> may have settled
 // "May have settled" is never reported as paid:false and never carries a PaymentRequired, so an auto-paying
 // client is not invited to sign a second authorization while the first may already have moved money.
@@ -217,7 +221,7 @@ function recoveryOf(url, body, reason) {
   const owed = typeof p.owed_ticket === "string" && OWED_TICKET_RE.test(p.owed_ticket) ? p.owed_ticket : null;
   const http = (h) => ` Over HTTP: POST recovery.resource with the same PAYMENT-SIGNATURE and the header ${h}: <recovery.ticket>.`;
   if (settle && reason === "settlement_unresolved") {
-    Object.assign(r, { ticket: settle, ticket_header: "X-SETTLE-TICKET", how_to_recover: "The rail reports that the authorization was used on-chain but the settling transaction was not found, and that an operator will deliver or refund. Keep recovery.ticket as your claim. Do not sign a new payment. To ask again later, " + SAME_PAYMENT + ", and add _meta[\"genesis402/settle-ticket\"] = recovery.ticket." + http("X-SETTLE-TICKET") });
+    Object.assign(r, { ticket: settle, ticket_header: "X-SETTLE-TICKET", how_to_recover: "The rail reports that the authorization was used on-chain but the settling transaction was not found; an operator will follow up at kevan@unykorn.org. Keep recovery.ticket as your claim. Do not sign a new payment. To ask again later, " + SAME_PAYMENT + ", and add _meta[\"genesis402/settle-ticket\"] = recovery.ticket." + http("X-SETTLE-TICKET") });
   } else if (settle) {
     Object.assign(r, { ticket: settle, ticket_header: "X-SETTLE-TICKET", how_to_recover: "Wait about a minute, then " + SAME_PAYMENT + ", and add _meta[\"genesis402/settle-ticket\"] = recovery.ticket (genesis402_call also takes it as the settle_ticket argument). The ticket is sent only to the rail, as X-SETTLE-TICKET. The rail says that if the payment settled you get your result and are not charged twice." + http("X-SETTLE-TICKET") });
   } else if (owed) {
@@ -228,6 +232,8 @@ function recoveryOf(url, body, reason) {
     r.how_to_recover = "The rail reports this payment was already redeemed by an earlier request" + (prior ? " (receipt recovery.prior_receipt, look it up with genesis402_receipt)" : "") + ". Do not sign a new payment for that result.";
   } else if (reason === "settlement_ticket_required") {
     r.how_to_recover = "The rail reports this authorization was already submitted by an earlier request. If that was yours, " + SAME_PAYMENT + ", and add _meta[\"genesis402/settle-ticket\"] = the settle ticket from that earlier answer.";
+  } else if (reason === "rail_redirect_refused") {
+    r.how_to_recover = "The rail answered the paid request with a redirect, which this server never follows, so nothing was sent to another address. The payment did reach the rail. Do not sign a new payment. Later, " + SAME_PAYMENT + ".";
   } else if (reason === "rail_unreachable") {
     r.how_to_recover = "The rail did not answer after your payment was sent, so it may have been received. Do not sign a new payment. Later, " + SAME_PAYMENT + "; if the rail then answers with a recovery ticket, follow that answer.";
   } else {
@@ -247,7 +253,7 @@ function paymentInProgress(url) {
 // `paid`, `mode` or a PaymentRequired shape (review A M-3).
 const RAIL_FIELDS = ["error", "reason", "detail", "message", "lane", "rail"];
 const railFields = (body) => { const b = objOf(body); const o = {}; for (const k of RAIL_FIELDS) { const v = str(b[k], 600); if (v) o[k] = v; } return o; };
-const MAY_HAVE_SETTLED_5XX = new Set(["settlement_pending", "settlement_unresolved", "ledger_unavailable"]);
+const PAY_FIRST_REFUSALS = new Set(["payment_not_bound", "payment_not_verified"]);
 const NOT_CHARGED = new Set(["signature_check_unavailable", "lane_unavailable", "registry_unreachable", "credits_temporarily_unavailable", "rate_limited"]);
 
 // Map the rail's answer to a forwarded payment. `requote(reason)` returns the PaymentRequired re-quote for
@@ -264,15 +270,20 @@ async function mapPaidAnswer(res, body, { url, network, price, requote }) {
     return ok({ mode: "PAID_UNCONFIRMED", paid: "unknown", payment_status: "may_have_settled", message: MAY_HAVE_SETTLED + " The rail returned a result but no settlement evidence (no receipt, no PAYMENT-RESPONSE).", price, settlement: null, result: body });
   }
   const p = objOf(b.payment);
+  const tx = str(b.tx_hash, 100) || str(p.tx_hash, 100);
   if (p.status === "owed" || typeof p.owed_ticket === "string") return mayHaveSettled(url, res.status, err || "task_execution_failed", body);
   if (res.status === 402) {
     if (err === "settlement_failed" && requote) return requote(`Payment not settled by the rail (settlement_failed${b.reason ? ": " + str(b.reason, 120) : ""}). The rail reports that no funds moved. Sign a new payment for this quote to retry.`);
-    if (err === "settlement_ticket_required") return mayHaveSettled(url, 402, err, body);
-    return fail({ ...railFields(body), error: err || "payment_rejected", status: 402, paid: false });
+    if (err === "settlement_failed" || PAY_FIRST_REFUSALS.has(err)) return fail({ ...railFields(body), error: err, status: 402, paid: false });
+    // authorization_already_used (spent on-chain, not credited), settlement_ticket_required and anything else: the
+    // authorization may have moved money, so never paid:false (ADR-0003; ADR-0001 Amendment 2).
+    return mayHaveSettled(url, 402, err || "payment_rejected", body);
   }
+  // An answer naming a settlement transaction means money moved, whatever the status (re-review M-1, M-2).
+  if (tx || err === "tx_hash_invalid") return mayHaveSettled(url, res.status, err || "rail_error", body);
   if (res.status === 409) return mayHaveSettled(url, 409, err || "conflict", body);
   if (res.status >= 500) {
-    if (MAY_HAVE_SETTLED_5XX.has(err)) return mayHaveSettled(url, res.status, err, body);
+    // ledger_unavailable before settlement says charged:false and carries no tx_hash (:1018): not charged (re-review M-3).
     if (b.charged === false || NOT_CHARGED.has(err)) return fail({ ...railFields(body), status: res.status, paid: false });
     return mayHaveSettled(url, res.status, err || "rail_error", body);
   }
@@ -354,7 +365,7 @@ async function callPaidOnce(name, params, url, init, { payer, paymentSignature, 
     let res;
     try { res = await fetch(url, { ...init, headers: { ...init.headers, "PAYMENT-SIGNATURE": paymentSignature, "X-PAYMENT": paymentSignature, ...ticketHeaders }, signal: AbortSignal.timeout(timeouts.paidMs) }); }
     catch { return mayHaveSettled(url, null, "rail_unreachable", null); }
-    if (isRedirect(res)) return redirectRefused(res.status);
+    if (isRedirect(res)) return mayHaveSettled(url, res.status, "rail_redirect_refused", null);
     const body = await res.json().catch(() => null);
     const network = str(objOf(objOf(decodeSignature(paymentSignature)).accepted).network, 80) || null;
     return mapPaidAnswer(res, body, { url, network, price: null, requote: requoteFrom(null) });
@@ -394,7 +405,7 @@ async function callPaidOnce(name, params, url, init, { payer, paymentSignature, 
     if (track.sentPayment) return mayHaveSettled(url, null, "rail_unreachable", null);
     return fail({ error: "payment_not_made", paid: false, message: String(e?.message || e).slice(0, 300), quote, cap_usd: payer.maxUsd });
   }
-  if (isRedirect(res)) return redirectRefused(res.status);
+  if (isRedirect(res)) return track.sentPayment ? mayHaveSettled(url, res.status, "rail_redirect_refused", null) : redirectRefused(res.status);
   const body = await res.json().catch(() => null);
   if (res.status === 402 && !track.sentPayment) return fail({ ...railFields(body), error: "payment_not_made", status: 402, paid: false });
   return mapPaidAnswer(res, body, { url, network: quote.network, price: quote, requote: null });
@@ -411,7 +422,7 @@ async function forwardMetaPayment(url, init, challenge, payment, ticketHeaders, 
   let res;
   try { res = await fetch(url, { ...init, headers: { ...init.headers, "PAYMENT-SIGNATURE": Buffer.from(JSON.stringify(payment), "utf8").toString("base64"), ...ticketHeaders }, signal: AbortSignal.timeout(timeouts.paidMs) }); }
   catch { return mayHaveSettled(url, null, "rail_unreachable", null); }
-  if (isRedirect(res)) return redirectRefused(res.status);
+  if (isRedirect(res)) return mayHaveSettled(url, res.status, "rail_redirect_refused", null);
   let body = null;
   try { body = await res.json(); } catch (e) { if (e && (e.name === "TimeoutError" || e.name === "AbortError")) return mayHaveSettled(url, res.status, "rail_unreachable", null); }
   return mapPaidAnswer(res, body, { url, network: matched.network, price: null, requote });
