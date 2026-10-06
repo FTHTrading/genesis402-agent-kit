@@ -74,14 +74,17 @@ test("unpaid call to a paid tool returns isError with a spec PaymentRequired in 
   } finally { await s.close(); }
 });
 
-test("accepts carries only exact lanes, verbatim as the rail quoted (amount, asset, payTo, network, extra)", async () => {
+test("accepts carries only exact lanes, as the rail quoted them, in x402 v2 PaymentRequirements fields only", async () => {
   const s = await connect();
   try {
     const r = await callScan(s.client);
     const accepts = r.structuredContent.accepts;
     assert.ok(accepts.length >= 1);
     for (const a of accepts) assert.equal(a.scheme, "exact", "only exact is presented as exact");
-    assert.deepEqual(accepts, exactLanes(), "exact lanes copied verbatim, nothing re-priced or re-addressed");
+    // The rail's Polygon and Solana lanes carry the v1 field maxAmountRequired; clients see only the v2 fields,
+    // with amount, asset, payTo, network, maxTimeoutSeconds and extra exactly as quoted (review B I-1).
+    assert.deepEqual(accepts, exactLanes(), "exact lanes as quoted, v2 fields only, nothing re-priced or re-addressed");
+    for (const a of accepts) assert.deepEqual(Object.keys(a).sort(), ["amount", "asset", "extra", "maxTimeoutSeconds", "network", "payTo", "scheme"]);
     assert.ok(!JSON.stringify(accepts).includes("memo-transfer"), "pay-first lanes never in accepts");
   } finally { await s.close(); }
 });
@@ -195,17 +198,18 @@ test("missing payment never forwards and never charges", async () => {
   } finally { await s.close(); }
 });
 
-test("a rail 402 after a forwarded payment is surfaced as an error, not a paid result", async () => {
+test("a rail 402 settlement_failed after a forwarded payment is surfaced as a PaymentRequired re-quote, not a paid result", async () => {
   const s = await connect();
   try {
-    rail.mode = "reject402";
+    rail.mode = "settlement_failed"; // the real rail's body: no PAYMENT-REQUIRED header, no accepts (task-server.js:1121)
     const r = await callScan(s.client, { [PAY_META]: validPayload() });
     assert.equal(r.isError, true);
     assert.equal(rail.paidRequests().length, 1, "it was forwarded once");
     assert.notEqual(r.structuredContent?.paid, true);
     assert.equal(r._meta?.[RESP_META], undefined, "no settlement response on a rejected payment");
-    assert.match(r.content[0].text, /invalid_exact_evm_payload_signature|payment_verification_failed/);
-    assert.ok(r.structuredContent.accepts.every((a) => a.scheme === "exact"), "a fresh quote, exact lanes only");
+    assert.match(r.content[0].text, /settlement_failed/);
+    assert.ok(isPaymentRequired(r.structuredContent), "spec: settlement failed is answered in PaymentRequired format");
+    assert.deepEqual(r.structuredContent.accepts, exactLanes(), "a fresh quote, exact lanes only");
   } finally { await s.close(); }
 });
 
@@ -238,7 +242,7 @@ test("payment payloads and signatures never reach any log", async () => {
   try {
     await callScan(s.client, { [PAY_META]: validPayload() });                       // paid
     await callScan(s.client, { [PAY_META]: { x402Version: 2, payload: { signature: SIG } } }); // malformed
-    rail.mode = "reject402"; await callScan(s.client, { [PAY_META]: validPayload() });        // rejected
+    rail.mode = "settlement_failed"; await callScan(s.client, { [PAY_META]: validPayload() }); // rejected
     rail.mode = "redirect"; rail.redirectTo = sink.url; await callScan(s.client, { [PAY_META]: validPayload() }); // redirect
   } finally { cap.restore(); await s.close(); }
   const logged = cap.text();
