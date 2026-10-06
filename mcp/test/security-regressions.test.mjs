@@ -49,7 +49,7 @@ for (const code of [301, 302, 303, 307, 308]) {
 
 test("an unpaid-probe redirect is refused and the _meta payment is never sent anywhere", async () => {
   rail.onProbe = redirectTo(307);
-  const s = await connect({ payer: null, hosted: true, quoteCacheMs: 0 });
+  const s = await connect({ payer: null, hosted: true });
   try {
     const r = await scan(s.client, { "x402/payment": validPayload(rail.origin) });
     assert.equal(r.isError, true); assert.equal(sink.requests.length, 0); assert.equal(rail.paidRequests().length, 0);

@@ -49,3 +49,15 @@ test("@modelcontextprotocol/sdk resolves to 1.30.x and only one copy of @x402/co
   const cores = Object.keys(lock.packages).filter((k) => k.endsWith("node_modules/@x402/core"));
   assert.deepEqual(cores, ["node_modules/@x402/core"], "a nested second @x402/core would mean two schema versions in one process");
 });
+
+// Re-review M-9: viem signs (privateKeyToAccount) and zod validates every tool input; npx consumers get no lockfile,
+// so every runtime dependency is an exact pin equal to the version the lockfile resolves.
+test("every runtime dependency is an exact pin equal to the lockfile's resolved version (viem 2.56.6, zod 3.25.76 included)", () => {
+  for (const [name, spec] of Object.entries(pkg.dependencies)) {
+    assert.match(spec, /^d+.d+.d+$/, `${name}: "${spec}" is not an exact version`);
+    assert.equal(lock.packages[`node_modules/${name}`].version, spec, `${name}: lockfile resolves ${lock.packages[`node_modules/${name}`].version}`);
+    assert.equal(lock.packages[""].dependencies[name], spec, `${name}: lockfile root agrees`);
+  }
+  assert.equal(pkg.dependencies.viem, "2.56.6");
+  assert.equal(pkg.dependencies.zod, "3.25.76");
+});

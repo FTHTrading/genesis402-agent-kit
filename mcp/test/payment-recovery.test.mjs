@@ -210,7 +210,9 @@ test("settlement_failed (no funds moved): spec PaymentRequired re-quote with exa
   } finally { await s.close(); }
 });
 
-test("authorization_already_used: plain error, no PaymentRequired, nothing paid", async () => {
+// Re-review (ADR-0003 governs): the rail's not_ours state means the authorization was spent on-chain, so this is
+// "may already have been taken", never paid:false (ADR-0001 Amendment 2).
+test("authorization_already_used: 'may already have been taken', no PaymentRequired, never paid:false", async () => {
   const s = await connect();
   try {
     rail.mode = "authorization_already_used";
@@ -221,6 +223,7 @@ test("authorization_already_used: plain error, no PaymentRequired, nothing paid"
     assert.ok(!parsed || !isPaymentRequired(parsed));
     assert.match(text(r), /authorization_already_used/);
     assert.equal(r._meta?.[RESP], undefined);
+    assertMayHaveSettled(r, "authorization_already_used");
   } finally { await s.close(); }
 });
 
@@ -349,7 +352,7 @@ test("a paid forward that times out is 'may have settled', not 'not paid'", asyn
 });
 
 test("a quote (unpaid probe) that times out is a plain error and nothing is forwarded", async () => {
-  const s = await connect({ timeouts: { quoteMs: 300, paidMs: 2000 }, quoteCacheMs: 0 });
+  const s = await connect({ timeouts: { quoteMs: 300, paidMs: 2000 } });
   try {
     rail.mode = "hang_probe";
     const t0 = Date.now();

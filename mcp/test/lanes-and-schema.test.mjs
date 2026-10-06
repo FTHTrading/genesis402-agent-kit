@@ -1,5 +1,5 @@
 // Real rail lane shapes (review B I-1), non-integer amounts (review A M-5), the PaymentRequired output schema
-// (review B minor M-1) and the cached quote that saves the extra unpaid request (review B minor M-3).
+// (review B minor M-1); the cached quote of review B minor M-3 was removed after the re-review (M-7).
 // Loopback fake rail only. The stub scheme signs nothing.
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
@@ -111,7 +111,7 @@ test("normalising never loosens the match: re-priced, re-addressed or other-asse
 
 test("a rail exact lane whose amount is not an integer string still yields a PaymentRequired (price null), never a crash", async () => {
   rail.lanes = () => [{ ...exactLanes()[0], amount: "0.005" }];
-  const s = await connect({ quoteCacheMs: 0 });
+  const s = await connect();
   try {
     const r = await scan(s.client);
     assert.equal(r.isError, true);
@@ -143,53 +143,43 @@ test("a pure spec PaymentRequired (no mode or paid, with extensions) validates a
   } finally { await s.close(); }
 });
 
-// ---------------------------------------------------------------------------------------- cached quote
-test("a _meta payment matching a quote this server issued moments ago is forwarded without a second unpaid probe", async () => {
+// ---------------------------------------------------------------------------------------- no quote reuse
+// Re-review M-7: the 60 s quote reuse was removed. A stale quote can overcharge (the Base relayer accepts up to 2x the
+// price), so every _meta payment is matched against a fresh unpaid probe; the extra request is the price of that.
+test("every _meta payment is matched against a fresh quote: an unpaid call then a paid call make two unpaid probes", async () => {
   const s = await connect();
   try {
     const unpaid = await scan(s.client);
     assert.ok(isPaymentRequired(unpaid.structuredContent));
-    assert.equal(rail.probeRequests().length, 1);
     const r = await scan(s.client, { "x402/payment": validPayload(rail.origin) });
     assert.notEqual(r.isError, true);
-    assert.equal(rail.probeRequests().length, 1, "no second unpaid probe");
+    assert.equal(rail.probeRequests().length, 2, "a fresh probe before forwarding");
     assert.equal(rail.paidRequests().length, 1);
   } finally { await s.close(); }
 });
 
-test("with the quote cache off (or expired) the server probes again before forwarding", async () => {
-  const s = await connect({ quoteCacheMs: 0 });
-  try {
-    await scan(s.client);
-    await scan(s.client, { "x402/payment": validPayload(rail.origin) });
-    assert.equal(rail.probeRequests().length, 2);
-    assert.equal(rail.paidRequests().length, 1);
-  } finally { await s.close(); }
-});
-
-test("a payment that does not match the cached quote is checked against a fresh probe, never forwarded on the stale one", async () => {
+test("after a re-price, a payment for the new price matches the fresh quote and is forwarded", async () => {
   const s = await connect();
   try {
-    await scan(s.client);                        // caches amount 5000
-    rail.amount = "6000";                         // the rail re-prices
-    const accepted = { ...exactLanes("6000")[0] };
-    const r = await scan(s.client, { "x402/payment": validPayload(rail.origin, accepted) });
+    await scan(s.client);
+    rail.amount = "6000";
+    const r = await scan(s.client, { "x402/payment": validPayload(rail.origin, exactLanes("6000")[0]) });
     assert.notEqual(r.isError, true, r.content[0].text.slice(0, 200));
-    assert.equal(rail.probeRequests().length, 2, "cache miss falls through to a fresh quote");
     assert.equal(rail.paidRequests().length, 1);
   } finally { await s.close(); }
 });
 
-test("settlement_failed after a cached-quote forward re-quotes from a fresh probe", async () => {
+test("settlement_failed re-quotes from a fresh probe at the rail's current price", async () => {
   const s = await connect();
   try {
-    await scan(s.client);
-    rail.mode = "settlement_failed"; rail.amount = "7000";
-    const r = await scan(s.client, { "x402/payment": validPayload(rail.origin) });
-    assert.equal(rail.paidRequests().length, 1, "matched the cached quote and was forwarded");
+    rail.mode = "settlement_failed";
+    const first = validPayload(rail.origin);
+    rail.onPaid = async (req, res, json) => { rail.amount = "7000"; json(402, { error: "settlement_failed", lane: "base:usdc", reason: "cdp_settle_failed", message: "Your authorization was not settled, so no funds moved from your wallet and nothing was delivered." }); return true; };
+    const r = await scan(s.client, { "x402/payment": first });
+    assert.equal(rail.paidRequests().length, 1);
     assert.ok(isPaymentRequired(r.structuredContent));
     assert.match(r.structuredContent.error, /settlement_failed/);
-    assert.equal(rail.probeRequests().length, 2, "a fresh probe after the failure, not the cached quote");
+    assert.equal(rail.probeRequests().length, 2, "one probe before the forward, one fresh probe after the failure");
     assert.equal(r.structuredContent.accepts[0].amount, "7000", "the re-quote is the rail's current price");
     assert.equal(r.structuredContent.accepts[0].payTo, PAY_TO);
   } finally { await s.close(); }
