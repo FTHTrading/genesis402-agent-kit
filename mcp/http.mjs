@@ -9,12 +9,15 @@
 // (task-server.js:73, RATE_LIMIT_EXEMPT_IPS), and this server's calls to the rail leave from that IP, so this
 // server enforces its own limits:
 //   - one JSON-RPC request per POST: batches are refused (-32600), so one HTTP request cannot fan out;
-//   - a per-client-IP token bucket keyed on CF-Connecting-IP (set by Cloudflare in front of the rail, which
-//     passes it through to this loopback listener), else the socket address. MCP_RATE_LIMIT_BURST (default 30)
+//   - a per-client token bucket keyed on CF-Connecting-IP (set by Cloudflare in front of the rail, which
+//     passes it through to this loopback listener), else the socket address. An IPv4 client is its full address;
+//     an IPv6 client is its /64 (one subscriber usually holds a whole /64, so per-address keys are a free bypass).
+//     Only the first entry of a comma list counts, and a value that is not an IP falls back to the socket address. MCP_RATE_LIMIT_BURST (default 30)
 //     and MCP_RATE_LIMIT_PER_MIN (default 60), the same defaults as the rail's own paid-request bucket.
 //     A missing, zero, negative or non-numeric value falls back to the default; the limit cannot be switched off;
 //   - bodies over 256 KiB get an HTTP 413 answer (drained up to 1 MiB, then the connection is cut).
 import http from "node:http";
+import net from "node:net";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createServer, loadCatalog, catalogSize, VERSION } from "./core.mjs";
 
@@ -42,10 +45,27 @@ function bucket({ capacity, perMinute, maxClients = 50000 }) {
   };
 }
 const take = bucket({ capacity: RL_BURST, perMinute: RL_PER_MIN });
-const clientIp = (req) => {
-  const cf = req.headers["cf-connecting-ip"];
-  if (cf) return String(cf).trim().slice(0, 64);
-  return String(req.socket.remoteAddress || "unknown").replace(/^::ffff:/, "");
+// IPv6 address -> its 8 hextets (handles "::" and a trailing dotted IPv4).
+function hextets(a) {
+  a = a.toLowerCase().split("%")[0];
+  const v4 = a.match(/^(.*:)(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (v4) { const p = v4.slice(2).map(Number); a = v4[1] + ((p[0] << 8) | p[1]).toString(16) + ":" + ((p[2] << 8) | p[3]).toString(16); }
+  const [head, tail] = a.split("::");
+  const h = head ? head.split(":") : [];
+  const parts = tail === undefined ? h : [...h, ...Array(8 - h.length - (tail ? tail.split(":").length : 0)).fill("0"), ...(tail ? tail.split(":") : [])];
+  return parts.map((x) => parseInt(x || "0", 16).toString(16));
+}
+// Rate-limit key for one client (re-review M-8): IPv4 full address, IPv4-mapped IPv6 as its IPv4, other IPv6 by /64.
+function bucketKey(ip) {
+  const mapped = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
+  if (mapped) return mapped[1];
+  if (net.isIPv4(ip)) return ip;
+  if (net.isIPv6(ip)) return hextets(ip).slice(0, 4).join(":") + "::/64";
+  return ip.slice(0, 64);
+}
+const clientKey = (req) => {
+  const first = String(req.headers["cf-connecting-ip"] || "").split(",")[0].trim();
+  return bucketKey(net.isIP(first) ? first : String(req.socket.remoteAddress || "unknown"));
 };
 
 function readBody(req) {
@@ -85,7 +105,7 @@ http.createServer(async (req, res) => {
   }
   if (url.pathname !== "/mcp") { res.writeHead(404); return res.end(); }
   if (req.method !== "POST") { res.writeHead(405, { allow: "POST, GET, OPTIONS" }); return res.end(); }
-  const lim = take(clientIp(req));
+  const lim = take(clientKey(req));
   if (!lim.ok) {
     req.resume();
     return rpcError(res, 429, -32000, "Rate limited: too many requests from this address. Nothing was forwarded or charged. Retry after the time given.", { "retry-after": String(lim.retryAfterSec) });
