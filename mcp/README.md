@@ -52,6 +52,18 @@ exposes the same 22 tools over every endpoint in the catalog.
   `pay_first_lanes_http_only` and are payable over HTTP only.
 - Clients that cannot set `_meta` can still pass the base64 `PAYMENT-SIGNATURE` value as the
   `payment_signature` argument.
+- If a payment was sent and the rail cannot confirm the outcome (settlement pending, already delivered,
+  owed after a failed delivery, or no answer), the result is a tool error with `paid: "unknown"`,
+  `payment_status: "may_have_settled"` and the message "Your payment may already have been taken. Do not pay
+  again." It carries no `PaymentRequired`, so a paying client does not sign again. `structuredContent.recovery`
+  holds the rail's recovery ticket and `how_to_recover`: call the tool again with the SAME payment and the
+  ticket in `_meta["genesis402/settle-ticket"]` (or `settle_ticket` on `genesis402_call`). The ticket is sent
+  only to the rail.
+- A payment the rail reports as not settled (`settlement_failed`, no funds moved) is answered with a fresh
+  `PaymentRequired`.
+- The hosted server accepts one JSON-RPC request per POST (no batches) and limits each client IP
+  (`MCP_RATE_LIMIT_BURST`, default 30; `MCP_RATE_LIMIT_PER_MIN`, default 60). Rail requests time out after
+  20 s for a quote and 60 s for a paid call.
 - Health check: https://twin.unykorn.org/mcp/health
 
 ## Install (local, stdio)
@@ -90,6 +102,8 @@ To let it pay:
 ```
 
 Use a dedicated key holding a few dollars of USDC on Base, never your main wallet.
+A call priced above `GENESIS402_MAX_USD` is refused, not paid; `examiner-dossier` costs $0.75 and needs
+`GENESIS402_MAX_USD=0.75`.
 
 ## Tools (14)
 

@@ -8,6 +8,14 @@ All notable changes to `genesis402-mcp`. Dates are UTC. Releases are built and s
 - A payment is forwarded only to the configured rail origin, only when it matches a lane currently quoted, and never across a redirect (also for `payment_signature`).
 - `payment_signature` and local live mode keep working. `GENESIS402_QUOTE_STYLE=legacy` (or `createServer({ quoteStyle: "legacy" })`) keeps the 0.3.x `QUOTE_ONLY` success result.
 - Offline test suite (`npm run test:offline`) against a local fake rail.
+- Phase 4 review fixes (reviews A and B, 2026-10-06):
+  - When a payment was sent and the rail cannot confirm the outcome (503 settlement_pending/unresolved/ledger_unavailable, 409 already_delivered/settlement_in_progress/tx_hash_already_consumed, 402 settlement_ticket_required, an owed ticket, or no answer), the result says `paid: "unknown"` and "Your payment may already have been taken. Do not pay again.", presents no `PaymentRequired`, and carries `structuredContent.recovery` with the rail's ticket. The ticket comes back in `_meta["genesis402/settle-ticket"]` (or `settle_ticket` on `genesis402_call`) and is forwarded only to the rail as `X-SETTLE-TICKET` / `X-OWED-TICKET`.
+  - 402 `settlement_failed` (no funds moved) answers with a fresh `PaymentRequired`; other post-payment 402s are plain errors.
+  - `accepts` shows only the x402 v2 requirement fields; the reference client now pays Polygon-only and Solana-only quotes.
+  - One forward per payment at a time; rail timeouts 20 s (quote) and 60 s (paid); a recent quote is reused instead of a second unpaid probe.
+  - Hosted: JSON-RPC batches refused, per-IP limit (`MCP_RATE_LIMIT_BURST` 30, `MCP_RATE_LIMIT_PER_MIN` 60), HTTP 413 for bodies over 256 KiB.
+  - `GENESIS402_ORIGIN` must be https (http only for loopback). Exact pins on `@x402/*` 2.26.0 and `@modelcontextprotocol/sdk` 1.30.0.
+  - New exports: `SETTLE_TICKET_META_KEY`, `RAIL_TIMEOUTS`, `createPayer`.
 
 ## 0.3.10 - 2026-10-06
 - Server instructions, the `genesis402_call` description and the listing descriptions say "360+" endpoints instead of a fixed 360 (the live catalog lists 367).

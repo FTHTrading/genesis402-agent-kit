@@ -97,3 +97,74 @@ authorization to the rail, which verifies and settles.
 ## Related
 
 [[ADR-0002-marketing-copy]], `.forge/task-30-brief.md`, `.forge/task-30-report.md`
+
+## Amendment 1 (2026-10-06): Phase 4 review fixes
+
+Appended after reviews A and B (`.forge/review-A-80a5178..c01ce6a.md`, `.forge/review-B-80a5178..c01ce6a.md`).
+The decisions above stand except where this section narrows them. Status stays Proposed.
+
+**Decision items 2 and presentation, narrowed (review B I-1).** `accepts` entries carry only the x402 v2
+PaymentRequirements fields `scheme, network, amount, asset, payTo, maxTimeoutSeconds, extra`, values unchanged.
+The rail's Polygon and Solana lanes also carry the v1 field `maxAmountRequired` (`_ops_lanes.cjs`
+`exactRequirements`, kept by `_ops_rails.cjs` `buildAccepts`, which deletes only `resource`); it is no longer shown
+and no longer takes part in the match. Matching compares the same v2 fields (reference rule: all but `extra` equal,
+quoted `extra` contained in `accepted.extra`).
+
+**Decision item 5, replaced (review A I-2, M-6; review B I-2, I-3).** After a forwarded payment:
+
+| Rail answer | MCP answer |
+|---|---|
+| 2xx with receipt or PAYMENT-RESPONSE `success: true` | PAID, `paid: true`, `x402/payment-response` |
+| 2xx with PAYMENT-RESPONSE `success` not true | isError, `paid: "unknown"` (never paid; review A M-1) |
+| 2xx with no settlement evidence | PAID_UNCONFIRMED, result returned, `paid: "unknown"` (review A M-2) |
+| 402 `settlement_failed` ("no funds moved") | spec PaymentRequired re-quote from a fresh probe, reason in `error` |
+| 402 `settlement_ticket_required` | may have settled (below) |
+| 402 other (`authorization_already_used`, ...) | plain isError, `paid: false`, no PaymentRequired |
+| 409 any; 503 `settlement_pending`/`settlement_unresolved`/`ledger_unavailable`; owed ticket in any status; other 5xx unless the rail says `charged: false`; no answer after the payment left | may have settled |
+
+"May have settled" = isError, `structuredContent` `{ mode: "PAYMENT_UNCONFIRMED", paid: "unknown",
+payment_status: "may_have_settled", message: "Your payment may already have been taken. Do not pay again.",
+recovery: { ticket, ticket_header, tx_hash, prior_receipt, rail_message, resource, how_to_recover } }`, and no
+PaymentRequired anywhere in the result, so an auto-paying client does not sign a second authorization.
+The ticket is accepted back in `_meta["genesis402/settle-ticket"]` (or `settle_ticket` on `genesis402_call`),
+format-checked (`^[0-9a-fA-F]{32}$` settle ticket, `_ops_rails.cjs:606, :615`; `^g402o_[A-Za-z0-9_-]{43}$` owed
+ticket, `_ops_owed.cjs:27`), required to travel with a payment, and sent only on the paid request to the
+configured origin, as `X-SETTLE-TICKET` (`task-server.js:1073`) or `X-OWED-TICKET` (`:1039`).
+Rail body fields reach a plain error only from `error, reason, detail, message, lane, rail`; our fields are written
+last (review A M-3).
+
+**Limits (review A I-1).** Every rail fetch has a timeout: 20 s for a quote (probe, `/__validate`, receipt), 60 s
+for a paid forward (`RAIL_TIMEOUTS`; the manifest GET keeps 8 s). A payment already in flight in this process is
+not forwarded again; a concurrent duplicate gets `payment_in_progress`. The hosted server refuses JSON-RPC batches
+(-32600) and limits each client IP (CF-Connecting-IP, else socket address; `MCP_RATE_LIMIT_BURST` 30,
+`MCP_RATE_LIMIT_PER_MIN` 60; invalid values fall back to the defaults). It must, because the rail exempts one
+configured IP from its own paid-request limit (`task-server.js:73`, `RATE_LIMIT_EXEMPT_IPS`, one entry set on the
+live rail per the coordinator; the value was not read by this task), and the hosted server's rail calls leave from
+that egress.
+
+**Consequence item 2, replaced (review B minor M-3).** A `_meta` payment that matches a quote this process obtained
+from the rail in the last 60 s (`quoteCacheMs`) is forwarded without a second unpaid probe. A miss, an expired
+entry or a malformed payment falls back to a fresh probe. After `settlement_failed` the re-quote is always fresh.
+
+**Output schema (review B minor M-1).** `mode` and `paid` are optional; `paid` is `boolean | "unknown"`;
+`extensions` and `resource.serviceName`/`tags` are allowed, so a pure spec PaymentRequired validates.
+
+**Origin and pins (review A M-8, I-3).** `GENESIS402_ORIGIN` must be https (http only for a loopback host).
+`@x402/core`, `@x402/fetch`, `@x402/evm` 2.26.0 and `@modelcontextprotocol/sdk` 1.30.0 are exact pins.
+
+**@x402/mcp 2.26.0 (tested) versus the source at `dd927a26` (spec reference).**
+
+- PaymentRequired extraction: 2.26.0 `extractPaymentRequiredFromObject` returns the zod-parsed `result.data`
+  (`node_modules/@x402/mcp/dist/esm/index.mjs:753-755`, read by this task), which strips unknown requirement
+  fields such as `maxAmountRequired`; the source at `dd927a26` returns the original object
+  (`x402MCPClient.ts:717-723`, per review B; UNVERIFIED by this task, which made no GitHub call). A server that
+  presents only v2 fields, as above, is matched by both.
+- Version labels: the repo's `typescript/packages/mcp/package.json` at `dd927a26` reads 2.10.0 and npm `latest` read
+  2.28.0 on 2026-10-06 (task-30 report; UNVERIFIED here). Tests run 2.26.0 only.
+- After a paid call returns a PaymentRequired, 2.26.0 signs a corrective payment only when an
+  `onPaymentResponse` hook reports `recovered` (`index.mjs:569`; `@x402/core` `client/index.mjs:231-244`); with no
+  hook it does not re-sign. The "may have settled" answers carry no PaymentRequired, so they never reach that path.
+
+Out of scope, follow-ups: a standard `PAYMENT-RESPONSE` header on the rail's paid 200 (review B Q4, a rail task) and
+the MCP-shaped Bazaar listing (review B Q3, gap M3, needs a rail change because the rail rebuilds `resource` and
+`extensions`).
