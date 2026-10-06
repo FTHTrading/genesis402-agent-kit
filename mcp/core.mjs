@@ -71,9 +71,12 @@ function decodeChallenge(res, body) {
   return body && body.accepts ? body : null;
 }
 function baseQuote(challenge) {
-  const a = (challenge?.accepts || []).find((x) => x.network === BASE && String(x.asset).toLowerCase() === BASE_USDC);
+  const a = (challenge?.accepts || []).find((x) => x && x.network === BASE && String(x.asset).toLowerCase() === BASE_USDC);
   if (!a) return null;
-  const atomic = BigInt(a.amount ?? a.maxAmountRequired);
+  // A rail-supplied amount that is not a plain integer string is never fed to BigInt (it would throw).
+  const raw = String(a.amount ?? a.maxAmountRequired ?? "");
+  if (!/^\d{1,30}$/.test(raw)) return null;
+  const atomic = BigInt(raw);
   return { atomic: atomic.toString(), usd: Number(atomic) / 1e6, payTo: a.payTo, network: a.network };
 }
 async function preValidate(name, params) {
@@ -88,12 +91,18 @@ async function preValidate(name, params) {
 // ---------------------------------------------------------------------------
 // x402 MCP transport helpers (spec: coinbase/x402 specs/transports-v2/mcp.md @ dd927a26).
 // ---------------------------------------------------------------------------
-// Only `exact` lanes are presented to MCP clients, each copied verbatim from the rail's quote
-// (amount, asset, payTo, network, extra untouched). Pay-first lanes (scheme "memo-transfer",
-// XRPL and Stellar) are never presented as exact; they stay available over HTTP only.
+// Only `exact` lanes are presented to MCP clients, and only in the x402 v2 PaymentRequirements fields
+// (scheme, network, amount, asset, payTo, maxTimeoutSeconds, extra), each value copied verbatim from the
+// rail's quote. The rail's Polygon and Solana lanes also carry the v1 field `maxAmountRequired`
+// (_ops_lanes.cjs exactRequirements); a spec client parses requirements through the v2 schema and echoes them
+// without it, so v1-only fields are neither shown nor matched (review B I-1). Pay-first lanes (scheme
+// "memo-transfer", XRPL and Stellar) are never presented as exact; they stay available over HTTP only.
+const V2_REQUIREMENT_FIELDS = ["scheme", "network", "amount", "asset", "payTo", "maxTimeoutSeconds", "extra"];
+const clone = (v) => JSON.parse(JSON.stringify(v));
+const v2Requirement = (a) => { const o = {}; for (const k of V2_REQUIREMENT_FIELDS) if (a[k] !== undefined) o[k] = clone(a[k]); return o; };
 const exactAccepts = (challenge) => (Array.isArray(challenge?.accepts) ? challenge.accepts : [])
-  .filter((a) => a && typeof a === "object" && a.scheme === "exact")
-  .map((a) => JSON.parse(JSON.stringify(a)));
+  .filter((a) => a && typeof a === "object" && a.scheme === "exact" && a.amount !== undefined)
+  .map(v2Requirement);
 const otherLaneNetworks = (challenge) => [...new Set((Array.isArray(challenge?.accepts) ? challenge.accepts : []).filter((a) => a && a.scheme !== "exact" && typeof a.network === "string").map((a) => a.network))];
 
 const HOW_TO_PAY = "Pay with any x402 MCP client: sign one entry of accepts with your own wallet and call this tool again with the PaymentPayload in params._meta[\"x402/payment\"]. Settlement comes back in _meta[\"x402/payment-response\"]. The base64 PAYMENT-SIGNATURE value is also accepted as payment_signature. The hosted server holds no keys; a local server signs only when started with GENESIS402_LIVE=1 and its owner's key.";
@@ -130,13 +139,14 @@ function payloadProblem(p) {
   if (p.accepted.scheme !== "exact") return "only scheme exact is payable over MCP";
   return null;
 }
-// Same rule as the reference server (x402ResourceServer.findMatchingRequirements): every field except
-// `extra` must be deep-equal, and the quoted `extra` must be contained in the accepted one.
+// Same rule as the reference server (x402ResourceServer.findMatchingRequirements), applied to the v2
+// requirement fields: every field except `extra` must be deep-equal, and the quoted `extra` must be contained
+// in the accepted one. Fields outside the v2 set (e.g. an echoed maxAmountRequired) take no part in the match.
 const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
 const same = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
 const subset = (want, got) => want == null || (!!got && typeof got === "object" && Object.keys(want).every((k) => same(want[k], got[k])));
 function matchAccepted(accepts, accepted) {
-  const { extra: ae, ...ac } = accepted;
+  const { extra: ae, ...ac } = v2Requirement(accepted);
   return accepts.find((q) => { const { extra: qe, ...qc } = q; return same(qc, ac) && subset(qe, ae); }) || null;
 }
 // SettleResponse for _meta["x402/payment-response"]: the rail's PAYMENT-RESPONSE header when it sends one,
