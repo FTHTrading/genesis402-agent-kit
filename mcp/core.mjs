@@ -23,7 +23,15 @@ export const VERSION = "0.3.10";
 const ORIGIN = (process.env.GENESIS402_ORIGIN || "https://twin.unykorn.org").replace(/\/$/, "");
 const BASE = "eip155:8453";
 const BASE_USDC = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
-const ORIGIN_OF = new URL(ORIGIN).origin;
+// Payment headers go to this origin, so it must be https; plain http is allowed only for a loopback host (tests,
+// a local rail). Refused at startup otherwise (review A M-8).
+const ORIGIN_URL = new URL(ORIGIN);
+if (!(ORIGIN_URL.protocol === "https:" || (ORIGIN_URL.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(ORIGIN_URL.hostname)))) {
+  throw new Error(`GENESIS402_ORIGIN must use https:// (plain http:// is allowed only for a loopback host); got ${ORIGIN_URL.protocol}//${ORIGIN_URL.host}`);
+}
+const ORIGIN_OF = ORIGIN_URL.origin;
+// With the manifest unavailable, genesis402_call accepts only a plain path of lowercase names (review A M-7).
+const ENDPOINT_PATH_RE = /^\/[a-z0-9-]+(\/[a-z0-9-]+)*$/;
 // x402 MCP transport keys, as specified in coinbase/x402 specs/transports-v2/mcp.md (commit dd927a26)
 // and exported by the reference package @x402/mcp (MCP_PAYMENT_META_KEY, MCP_PAYMENT_RESPONSE_META_KEY).
 export const PAYMENT_META_KEY = "x402/payment";
@@ -634,6 +642,7 @@ export async function createServer({ payer = null, hosted = false, quoteStyle = 
   server.registerTool("genesis402_call", { title: "Call any endpoint", description: `Calls any of the ${CATALOG.size || "360+"} Genesis402 endpoints by name (DeFi, SEC filings, research, web/domain intel, AI text tools, multi-chain reads). Prices $0.003 to $0.75 USDC a call. Use for any endpoint without a dedicated tool; look up the name and parameters with genesis402_catalog first. Parameters are validated for free before any quote. Without payment (or a local payer) it returns an x402 PaymentRequired error result with the exact price and signs nothing; with a payment in _meta[\"x402/payment\"] (or payment_signature) it returns the result plus the settlement details.`, inputSchema: { endpoint: z.string().min(2).max(64).describe("Endpoint name exactly as listed by genesis402_catalog, e.g. \"defi-yields\" or \"wallet-brief\" (a leading slash is ignored)."), params: z.record(z.any()).optional().describe("Parameters for that endpoint as an object, matching the parameter schema shown in genesis402_catalog. Omit if the endpoint takes none."), ...PAY_ARG, ...TICKET_ARG }, outputSchema: PAID_OUTPUT, annotations: { readOnlyHint: false, openWorldHint: true } }, async ({ endpoint, params, payment_signature, settle_ticket }, extra) => {
     await loadCatalog(); const name = String(endpoint).replace(/^\//, "");
     if (CATALOG_OK && !CATALOG.has(name)) return fail({ error: "unknown_endpoint", endpoint: name, did_you_mean: [...CATALOG.keys()].filter((k) => k.includes(name) || name.includes(k)).slice(0, 8) });
+    if (!CATALOG_OK && !ENDPOINT_PATH_RE.test("/" + name)) return fail({ error: "bad_endpoint_name", paid: false, message: "The endpoint catalog is unavailable right now, so only a plain endpoint name (lowercase letters, digits and hyphens, optionally separated by /) is accepted. Nothing was sent." });
     return callPaid(name, params || {}, { ...opts, paymentSignature: payment_signature, payment: paymentOf(extra), ticket: ticketOf(extra, settle_ticket) });
   });
   for (const [tool, endpoint, blurb, schema] of NAMED) {
