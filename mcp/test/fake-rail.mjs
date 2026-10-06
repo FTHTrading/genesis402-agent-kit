@@ -188,8 +188,11 @@ export function validPayload(origin, accepted = exactLanes()[0], { sig = SIG, va
 export const b64 = (o) => Buffer.from(JSON.stringify(o), "utf8").toString("base64");
 export const decodeHeader = (h) => { const s = String(h).trim(); try { return s.startsWith("{") ? JSON.parse(s) : JSON.parse(Buffer.from(s, "base64").toString("utf8")); } catch { return null; } };
 // A stub x402 scheme client for the reference MCP client: it signs NOTHING (no key, fixed marker signature).
+// findDefaultAsset mirrors ExactEvmScheme so @x402/core spendControls (USD cap) can price Base USDC.
 export function stubScheme(seen = []) {
-  return { scheme: "exact", async createPaymentPayload(x402Version, req) {
+  return { scheme: "exact",
+    findDefaultAsset(asset, network) { return network === "eip155:8453" && String(asset).toLowerCase() === BASE_USDC ? { address: BASE_USDC, symbol: "USDC", decimals: 6 } : undefined; },
+    async createPaymentPayload(x402Version, req) {
     seen.push(req);
     return { x402Version, payload: { signature: SIG, authorization: { from: "0x00000000000000000000000000000000000000b0", to: req.payTo, value: req.amount, validAfter: "0", validBefore: "9999999999", nonce: NONCE } } };
   } };
