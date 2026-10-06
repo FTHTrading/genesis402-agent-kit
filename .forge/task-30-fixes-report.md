@@ -2,7 +2,8 @@ FORGE-CLASS: entity=UnyKorn LLC sec=HIGH claims=MARKETING custody=NONE hearth=NO
 
 # Task 30 fixes report: Phase 4 findings (reviews A and B) on the x402 MCP transport
 
-Date: 2026-10-06. Branch `feat/x402-mcp-payments`, from `c01ce6a` to `23092f3` (+ this report). Contact:
+Date: 2026-10-06. Branch `feat/x402-mcp-payments`, from `c01ce6a` to `23092f3` (+ this report); re-review fixes
+`78c4500..20ebcab` appended in the section "Re-review fixes" at the end. Contact:
 kevan@unykorn.org.
 
 **State: LOCAL/DEMO.** Every fix is built and tested offline against a loopback fake rail whose answers are copied
@@ -57,7 +58,7 @@ re-asserted in the committed suites below.
 | A M-8 https origin | `ad8ee33` | origin-and-pins: "GENESIS402_ORIGIN=<http/ftp> is refused at startup" x4, "... is accepted" x4 |
 | A M-9 413 | `2604009` | hosted-limits: "a body over 256 KiB gets an HTTP 413 answer" |
 | B minor: mode/paid optional | `853a589` | lanes-and-schema: "a pure spec PaymentRequired (no mode or paid, with extensions) validates against every paid tool's outputSchema" (SDK's own AJV validator) |
-| B minor: extra unpaid request | `853a589` | lanes-and-schema: "a _meta payment matching a quote this server issued moments ago is forwarded without a second unpaid probe", "with the quote cache off ...", "a payment that does not match the cached quote ..." |
+| B minor: extra unpaid request (SUPERSEDED: reuse removed in `c61348b`, re-review M-7) | `853a589` | lanes-and-schema: "a _meta payment matching a quote this server issued moments ago is forwarded without a second unpaid probe", "with the quote cache off ...", "a payment that does not match the cached quote ..." |
 | B minor: ADR-0001 2.26.0 vs dd927a26 | `23092f3` | document (ADR-0001 Amendment 1) |
 | B minor: VERSION 0.4.0 | not changed | proposed diff below |
 | Q2 price_above_cap wording | `853a589` | payment-recovery: "local payer: price_above_cap names GENESIS402_MAX_USD and says examiner-dossier needs 0.75" |
@@ -68,7 +69,7 @@ re-asserted in the committed suites below.
 - `mcp/core.mjs`: v2-only `accepts` and match; post-payment mapping table (ADR-0001 Amendment 1); recovery tickets
   (`_meta["genesis402/settle-ticket"]`, `settle_ticket` on `genesis402_call`) forwarded only to the configured origin
   as `X-SETTLE-TICKET` / `X-OWED-TICKET`; in-process single-flight; `RAIL_TIMEOUTS` (20 s quote, 60 s paid);
-  local-payer send tracking; 60 s quote cache; https-only origin; catalog-down endpoint check; schema changes;
+  local-payer send tracking; 60 s quote cache (removed later, `c61348b`); https-only origin; catalog-down endpoint check; schema changes;
   `createPayer`, `SETTLE_TICKET_META_KEY`, `RAIL_TIMEOUTS` exports (`index.d.ts`).
 - `mcp/http.mjs`: batch refusal, per-IP token bucket, 413.
 - `mcp/package.json` / `package-lock.json`: exact pins (lockfile updated with `npm install --package-lock-only
@@ -96,7 +97,8 @@ re-asserted in the committed suites below.
 - Beyond the listed statuses, any 409, any answer carrying an owed ticket (also a 400), and any other 5xx are
   treated as "may have settled", unless the rail body says `charged: false` or names a known pre-settlement refusal
   (`signature_check_unavailable`, `lane_unavailable`, `registry_unreachable`, `credits_temporarily_unavailable`,
-  `rate_limited`). `ledger_unavailable` is always "may have settled" as instructed, even when the rail adds
+  `rate_limited`). (SUPERSEDED by re-review M-3, `6cb8967`: pre-settlement `ledger_unavailable` with `charged: false` and no
+  `tx_hash` is now "not charged".) `ledger_unavailable` is always "may have settled" as instructed, even when the rail adds
   `charged: false` (it uses the same code before settlement, `task-server.js:1018`); the message says "may".
 - A 2xx whose PAYMENT-RESPONSE says `success: false` (M-1) is answered as "may have settled" rather than as a
   plain "not paid", because a 2xx with a failed settlement header contradicts itself.
@@ -117,7 +119,7 @@ re-asserted in the committed suites below.
 - Not exercised against the served rail: real signature verification, CDP/relayer settlement, the rail's
   ticket redemption, Polygon/Solana settlement with an echo that lacks `maxAmountRequired` (UNVERIFIED), and the
   deployed `RATE_LIMIT_EXEMPT_IPS` value.
-- Single-flight and the quote cache are per process. The hosted service runs one process today (UNVERIFIED);
+- Single-flight is per process (the quote cache was removed in `c61348b`). The hosted service runs one process today (UNVERIFIED);
   with more than one, the rail's own claim lock (`settlement_in_progress`) remains the cross-process guard.
 - The rate-limit key trusts `CF-Connecting-IP`; that is safe only while `http.mjs` listens on 127.0.0.1 behind the
   rail's proxy and Cloudflare (as today).
@@ -149,3 +151,73 @@ re-asserted in the committed suites below.
 
 Refresh the README rows and the manifest snapshot first: `node mcp/scripts/readme-price-rows.mjs --write`, then
 `npm run test:offline`.
+
+## Re-review fixes (`.forge/recheck-c01ce6a..36cb172.md`)
+
+**State: LOCAL/DEMO**, as above. Not re-reviewed again, not exercised against the served rail, no publish, push, deploy
+or live call (no network call at all in this round), no Co-Authored-By. Tests were run one file at a time (low memory).
+
+| Column | Items |
+|---|---|
+| Running and verified (offline) | 16 test files, run one at a time: **188 tests, 188 pass, 0 fail** (Node 24.16.0, after `20ebcab`). `node --check` on core, http, index, boot-test, smoke. `npm ci --offline --ignore-scripts` on a clean copy of `package.json` + `package-lock.json`: OK, one copy each of `@x402/core` 2.26.0, `viem` 2.56.6, `zod` 3.25.76. |
+| RED evidence | At `aa2ee0c`: 188 tests, 159 pass, 29 fail (file by file). |
+| Written, not run | `smoke.mjs`, `http-test.mjs`, `npm test` (live rail / hosted server). |
+| Documents | ADR-0001 Amendment 2, ADR-0003 Amendment 1, README, CHANGELOG, this section |
+
+Commits, in order: `78c4500` (re-review record and probes, outside the test glob), `aa2ee0c` (RED), `c61348b` (M-7),
+`6cb8967` (M-1..M-4, ADR info, M-10), `5fb91b5` (M-5, M-6), `a8801be` (I-1), `e3cbd2b` (M-8), `c0e0812` (M-9),
+`bcc67f5` (test fix), `20ebcab` (docs).
+
+Test defect, stated: the RED pin test in `aa2ee0c` had lost its regex backslashes (`/^d+.d+.d+$/`, written through a
+template string), so it could never pass. It was found only after `c0e0812` was committed and is fixed in `bcc67f5`.
+The corrected test fails on the ranged `viem`/`zod` of `aa2ee0c` and passes on `c0e0812`.
+
+### Finding -> commit -> test
+
+| Finding | Fix commit | Test (file: test name, abbreviated) |
+|---|---|---|
+| I-1 local payer pays twice | `a8801be` | local-payer-recovery: "two calls = one signature ...", "while the earlier attempt is unresolved, every retry re-sends it (3 calls, 1 signature)", "an owed ticket is kept ...", "a timeout after sending is kept too", "the agent may pass the ticket via genesis402_call", "once ... resolved as paid, the next call ... signs normally", "a definite settlement_failed ... resolves the attempt", "different arguments are a different call", "if the rail re-priced, the server refuses to sign again", "after 30 minutes ... expires", "the kept payment and ticket never reach any log" |
+| M-1 `payment.tx_hash` with 400 | `6cb8967` | recheck-recovery: "real-rail answer ...: delivery failed, proof released, 400 (e.supported)" (and the 500 and owed-400 variants) |
+| M-2 `tx_hash_invalid` | `6cb8967` | recheck-recovery: "real-rail answer ...: tx_hash_invalid 400 after settlement" |
+| M-3 pre-settlement `ledger_unavailable` | `6cb8967` | recheck-recovery: "real-rail answer ...: ledger_unavailable PRE-settlement ... -> plain refusal" (and POST-settlement -> may) |
+| M-4 3xx after a paid send | `6cb8967` | recheck-recovery: "a 3xx answer to a forwarded PAID request is 'may already have been taken'", "a 3xx on the legacy payment_signature forward ..." |
+| M-5 recovery re-send after a re-price | `5fb91b5` | recheck-recovery: "a recovery re-send after the rail re-priced gets the recovery error ...", "a malformed payment sent with a recovery ticket ..." |
+| M-6 ticket on every paid tool | `5fb91b5` | recheck-recovery: "the reference client can recover on a NAMED tool ...", "every paid tool declares the settle_ticket argument" |
+| M-7 quote reuse removed | `c61348b` | recheck-lanes: "no quote reuse: right after the rail re-priced, a payment for the OLD price is refused ..."; lanes-and-schema: "every _meta payment is matched against a fresh quote ...", "after a re-price ...", "settlement_failed re-quotes from a fresh probe ..." |
+| M-8 /64 key | `e3cbd2b` | recheck-hosted: "per-IP key: every address in one IPv6 /64 shares one bucket", "per-IP key: IPv4 is the full address; whitespace and comma-list variants ..." |
+| M-9 exact pins viem/zod | `c0e0812` (test fixed in `bcc67f5`) | origin-and-pins: "every runtime dependency is an exact pin equal to the lockfile's resolved version" |
+| M-10 copy: no refund, operator contact, README line | `6cb8967` | recheck-recovery: "our recovery copy never mentions a refund ...", "README says only that a client that sends the recovery ticket does not sign again" |
+| Info: ADR disagreement (`authorization_already_used`) | `6cb8967` (code), `20ebcab` (ADR) | payment-recovery: "authorization_already_used: 'may already have been taken' ..."; recheck-recovery matrix row |
+| Info: dedupe best-effort | `20ebcab` (ADR sentence) | recheck-lanes: "KNOWN LIMITATION: dedupe is best-effort ..." |
+| Reviewer probes that held | `aa2ee0c` | recheck-hosted (batch variants, methods, 127.0.0.1 bind, logs), recheck-lanes (lane mutations, selectLane cross-check, key release), recheck-recovery (ticket tricks, no substitution, logs, reference client signs once x2), recheck-regressions (all) |
+
+### Deviations from the re-review brief
+
+- I-1 keying: the brief said "keyed by tool + normalized args + payTo/amount". The entry is keyed by rail endpoint +
+  normalized args, and the payTo/amount it paid are CHECKED on every retry: a changed quote makes the server refuse to
+  sign for that call until the window ends, instead of opening a new key that would allow a second signature. The
+  rail endpoint stands in for "tool", so `genesis402_call` and the dedicated tool share one entry.
+- I-1 scope: entries are per payer object (one per process in practice), in memory only; they do not survive a
+  restart of the local server.
+- M-5: the brief's "return the recovery error" is applied to a mismatch AND to a malformed payment sent with a
+  ticket.
+- M-6: `_meta["genesis402/settle-ticket"]` already worked on every tool; the fix adds the `settle_ticket` argument to
+  every paid tool, because `@x402/mcp` overwrites `_meta` and the argument is the only route a standard client has.
+- M-8: comma lists are reduced to their first entry and non-IP values fall back to the socket address (the brief only
+  named /64 and full IPv4).
+- Post-payment 402s other than `settlement_failed` and the pay-first refusals are "may have settled" (ADR-0003 reading:
+  a payment left and the rail did not say nothing moved).
+- The reviewer's "FINDING" tests for behaviour that this task did not change are committed as "KNOWN LIMITATION" tests
+  (hosted caller re-signing on a fresh callTool, loopback CF-Connecting-IP rotation, best-effort dedupe, redelivery 200
+  reporting the earlier settlement).
+
+### Still open after the re-review fixes
+
+- A real-environment run (re-review "Still required", items 1-10) has not been done by anyone; publish stays blocked.
+- A redelivery 200 is still reported PAID with the earlier settlement in `x402/payment-response` (re-review Info; a
+  client that books every payment-response as a spend would count it twice). Not in the fix brief.
+- Hosted: a caller's own wallet can sign again on a fresh `callTool` after a may-have-settled answer; only the message
+  guards it.
+- Founder flags: ADR-0003 (with Amendment 1) still needs Kevan's explicit OK; the 0.4.0 bump is still only proposed.
+- Follow-ups unchanged: rail `PAYMENT-RESPONSE` header (Q4), MCP-shaped Bazaar listing (Q3).
+- Proposed release diff above is unchanged (also add `LOCAL_RECOVERY_WINDOW_MS` to the 0.4.0 notes, done in CHANGELOG).
