@@ -60,8 +60,6 @@ export interface CreateServerOptions {
   quoteStyle?: "x402" | "legacy";
   /** Override the rail fetch timeouts (defaults: RAIL_TIMEOUTS). */
   timeouts?: { quoteMs?: number; paidMs?: number };
-  /** How long a rail quote may be reused to match a _meta payment without a second unpaid probe. Default 60000; 0 disables. */
-  quoteCacheMs?: number;
 }
 
 /** Create the Genesis402 MCP server with all tools registered. Connect it to any MCP transport. */

@@ -42,8 +42,6 @@ export const SETTLE_TICKET_META_KEY = "genesis402/settle-ticket";
 // Every rail fetch has a timeout (review A I-1): 20 s for a quote (unpaid probe, /__validate, receipt lookup) and
 // 60 s for a request that carries a payment (it may wait on chain settlement). The manifest GET keeps its 8 s.
 export const RAIL_TIMEOUTS = Object.freeze({ quoteMs: 20000, paidMs: 60000 });
-// A quote the rail gave this process is reused for up to 60 s to match a _meta payment against (saves one probe).
-const QUOTE_CACHE_MS = 60 * 1000;
 
 const text = (obj) => ({ content: [{ type: "text", text: typeof obj === "string" ? obj : JSON.stringify(obj, null, 2) }] });
 const fail = (obj) => ({ ...text(obj), isError: true });
@@ -287,23 +285,16 @@ const INFLIGHT = new Set();
 const decodeSignature = (s) => { const t = String(s).trim(); try { return t.startsWith("{") ? JSON.parse(t) : JSON.parse(Buffer.from(t, "base64").toString("utf8")); } catch { return null; } };
 const paymentKey = (p) => { try { return createHash("sha256").update(typeof p === "string" ? "s:" + p : "o:" + JSON.stringify(canon(p))).digest("hex"); } catch { return null; } };
 
-// Unpaid probe with a timeout; remembers the quote for the cached-quote match below.
-const QUOTES = new Map(); // rail URL -> { challenge, at }, insertion order = age
-function rememberQuote(url, challenge) {
-  if (!challenge) return;
-  QUOTES.delete(url); QUOTES.set(url, { challenge, at: Date.now() });
-  while (QUOTES.size > 512) QUOTES.delete(QUOTES.keys().next().value);
-}
-const cachedQuote = (url, ms) => { const q = QUOTES.get(url); return q && ms > 0 && Date.now() - q.at < ms ? q.challenge : null; };
+// Unpaid probe with a timeout. Every paid call gets a fresh one: a quote is never reused (re-review M-7). A stale
+// quote could forward a payment for an old price, and the rail's Base relayer accepts up to 2x the price
+// (_ops_settle_base.cjs:212, :326), so a stale quote after a price cut could overcharge the buyer.
 async function probe(url, init, quoteMs) {
   let res;
   try { res = await fetch(url, { ...init, signal: AbortSignal.timeout(quoteMs) }); } catch { return { unreachable: true }; }
   if (isRedirect(res)) return { redirect: res.status };
   const body = await res.json().catch(() => null);
   if (res.status !== 402) return { res, body };
-  const challenge = decodeChallenge(res, body);
-  rememberQuote(url, challenge);
-  return { res, body, challenge };
+  return { res, body, challenge: decodeChallenge(res, body) };
 }
 const quoteUnreachable = () => fail({ error: "rail_unreachable", stage: "quote", paid: false, message: "The rail did not answer the price request in time. No payment was sent and nothing was charged." });
 
@@ -325,7 +316,7 @@ function trackingFetch(input, init) {
 // payment: the CALLER's PaymentPayload from _meta["x402/payment"] (x402 MCP transport), or undefined.
 // ticket: the caller's recovery ticket (_meta["genesis402/settle-ticket"] or settle_ticket), or undefined.
 // quoteStyle: "x402" (default) answers an unpaid call with PaymentRequired; "legacy" keeps the 0.3.x QUOTE_ONLY result.
-async function callPaid(name, params, { payer = null, paymentSignature, payment, ticket, quoteStyle = "x402", timeouts = RAIL_TIMEOUTS, quoteCacheMs = QUOTE_CACHE_MS } = {}) {
+async function callPaid(name, params, { payer = null, paymentSignature, payment, ticket, quoteStyle = "x402", timeouts = RAIL_TIMEOUTS } = {}) {
   let url;
   try { url = railUrl(name); } catch (e) { return fail({ error: "bad_endpoint_path", endpoint: name, message: e.message }); }
   // redirect: "manual" on every request: a payment header is never carried to another address.
@@ -345,11 +336,11 @@ async function callPaid(name, params, { payer = null, paymentSignature, payment,
   if (key && INFLIGHT.has(key)) return paymentInProgress(url);
   if (key) INFLIGHT.add(key);
   try {
-    return await callPaidOnce(name, params, url, init, { payer, paymentSignature, payment, ticketHdr, quoteStyle, timeouts, quoteCacheMs });
+    return await callPaidOnce(name, params, url, init, { payer, paymentSignature, payment, ticketHdr, quoteStyle, timeouts });
   } finally { if (key) INFLIGHT.delete(key); }
 }
 
-async function callPaidOnce(name, params, url, init, { payer, paymentSignature, payment, ticketHdr, quoteStyle, timeouts, quoteCacheMs }) {
+async function callPaidOnce(name, params, url, init, { payer, paymentSignature, payment, ticketHdr, quoteStyle, timeouts }) {
   const invalid = await preValidate(name, params, timeouts.quoteMs);
   if (invalid) return fail({ error: "invalid_input", endpoint: name, message: invalid.message, checked_by: "free /__validate - nothing was charged and no quote was requested" });
   const ticketHeaders = ticketHdr ? { [ticketHdr[0]]: ticketHdr[1] } : {};
@@ -369,11 +360,8 @@ async function callPaidOnce(name, params, url, init, { payer, paymentSignature, 
     return mapPaidAnswer(res, body, { url, network, price: null, requote: requoteFrom(null) });
   }
 
-  // x402 MCP transport: a caller's _meta payment. A structurally valid payment that matches a quote this server
-  // obtained from the rail in the last quoteCacheMs is forwarded without a second unpaid probe (review B minor M-3).
+  // x402 MCP transport: a caller's _meta payment, matched against a fresh quote.
   if (payment !== undefined) {
-    const cached = !payloadProblem(payment) ? cachedQuote(url, quoteCacheMs) : null;
-    if (cached && matchAccepted(exactAccepts(cached), payment.accepted)) return forwardMetaPayment(url, init, cached, payment, ticketHeaders, timeouts, requoteFrom(cached));
     const q = await probe(url, init, timeouts.quoteMs);
     if (q.unreachable) return quoteUnreachable();
     if (q.redirect) return redirectRefused(q.redirect);
@@ -620,9 +608,9 @@ const paymentOf = (extra) => metaValue(extra, PAYMENT_META_KEY);
 // The recovery ticket, from _meta or the settle_ticket argument. Two different tickets are refused (an object fails the format check).
 const ticketOf = (extra, arg) => { const m = metaValue(extra, SETTLE_TICKET_META_KEY); return m !== undefined && arg !== undefined && m !== arg ? { conflict: true } : m !== undefined ? m : arg; };
 
-export async function createServer({ payer = null, hosted = false, quoteStyle = process.env.GENESIS402_QUOTE_STYLE === "legacy" ? "legacy" : "x402", timeouts = {}, quoteCacheMs = QUOTE_CACHE_MS } = {}) {
+export async function createServer({ payer = null, hosted = false, quoteStyle = process.env.GENESIS402_QUOTE_STYLE === "legacy" ? "legacy" : "x402", timeouts = {} } = {}) {
   const t = { ...RAIL_TIMEOUTS, ...timeouts };
-  const opts = { payer, quoteStyle, timeouts: t, quoteCacheMs };
+  const opts = { payer, quoteStyle, timeouts: t };
   await loadCatalog();
   const server = new McpServer({ name: "genesis402", title: "Genesis402 by UnyKorn", version: VERSION }, { instructions: INSTRUCTIONS });
   const ro = { readOnlyHint: true, openWorldHint: true };
