@@ -186,7 +186,10 @@ test("settlement_failed after a cached-quote forward re-quotes from a fresh prob
     await scan(s.client);
     rail.mode = "settlement_failed"; rail.amount = "7000";
     const r = await scan(s.client, { "x402/payment": validPayload(rail.origin) });
+    assert.equal(rail.paidRequests().length, 1, "matched the cached quote and was forwarded");
     assert.ok(isPaymentRequired(r.structuredContent));
+    assert.match(r.structuredContent.error, /settlement_failed/);
+    assert.equal(rail.probeRequests().length, 2, "a fresh probe after the failure, not the cached quote");
     assert.equal(r.structuredContent.accepts[0].amount, "7000", "the re-quote is the rail's current price");
     assert.equal(r.structuredContent.accepts[0].payTo, PAY_TO);
   } finally { await s.close(); }
