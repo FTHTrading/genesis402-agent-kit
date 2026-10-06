@@ -11,6 +11,15 @@ export declare const PAYMENT_META_KEY: "x402/payment";
 export declare const PAYMENT_RESPONSE_META_KEY: "x402/payment-response";
 
 /**
+ * `_meta` key for a recovery ticket (the rail's settle_ticket or owed_ticket from `recovery.ticket`), sent together
+ * with the SAME payment to collect a result that may already be paid. Forwarded only to the configured rail.
+ */
+export declare const SETTLE_TICKET_META_KEY: "genesis402/settle-ticket";
+
+/** Rail fetch timeouts in milliseconds: 20 s for a quote, 60 s for a request carrying a payment. */
+export declare const RAIL_TIMEOUTS: Readonly<{ quoteMs: 20000; paidMs: 60000 }>;
+
+/**
  * Load (or refresh) the endpoint catalog from the rail's /.well-known/x402 manifest.
  * Cached for 10 minutes unless `force` is true. Never throws: on failure the previous catalog is kept.
  */
@@ -26,6 +35,12 @@ export interface Payer {
   /** Hard cap per call in USD; quotes above it are refused, never paid. */
   maxUsd: number;
 }
+
+/** x402 scheme client (e.g. ExactEvmScheme from @x402/evm) used by a local payer to sign. */
+export interface SchemeClient { scheme: string; createPaymentPayload(x402Version: number, requirements: unknown): Promise<unknown>; }
+
+/** A local payer that signs with `client` on `network` (default eip155:8453), capped at `maxUsd` per call. */
+export declare function createPayer(options: { network?: string; client: SchemeClient; maxUsd: number }): Payer;
 
 /**
  * Build a payer from the environment, or `null` (quote-only) unless BOTH
@@ -43,6 +58,10 @@ export interface CreateServerOptions {
    * "legacy": the 0.3.x success result with mode "QUOTE_ONLY". Defaults from GENESIS402_QUOTE_STYLE.
    */
   quoteStyle?: "x402" | "legacy";
+  /** Override the rail fetch timeouts (defaults: RAIL_TIMEOUTS). */
+  timeouts?: { quoteMs?: number; paidMs?: number };
+  /** How long a rail quote may be reused to match a _meta payment without a second unpaid probe. Default 60000; 0 disables. */
+  quoteCacheMs?: number;
 }
 
 /** Create the Genesis402 MCP server with all tools registered. Connect it to any MCP transport. */
