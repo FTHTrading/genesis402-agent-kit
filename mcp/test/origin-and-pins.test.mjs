@@ -54,7 +54,7 @@ test("@modelcontextprotocol/sdk resolves to 1.30.x and only one copy of @x402/co
 // so every runtime dependency is an exact pin equal to the version the lockfile resolves.
 test("every runtime dependency is an exact pin equal to the lockfile's resolved version (viem 2.56.6, zod 3.25.76 included)", () => {
   for (const [name, spec] of Object.entries(pkg.dependencies)) {
-    assert.match(spec, /^d+.d+.d+$/, `${name}: "${spec}" is not an exact version`);
+    assert.match(spec, /^\d+\.\d+\.\d+$/, `${name}: "${spec}" is not an exact version`);
     assert.equal(lock.packages[`node_modules/${name}`].version, spec, `${name}: lockfile resolves ${lock.packages[`node_modules/${name}`].version}`);
     assert.equal(lock.packages[""].dependencies[name], spec, `${name}: lockfile root agrees`);
   }
