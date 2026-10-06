@@ -223,9 +223,9 @@ function recoveryOf(url, body, reason) {
   if (settle && reason === "settlement_unresolved") {
     Object.assign(r, { ticket: settle, ticket_header: "X-SETTLE-TICKET", how_to_recover: "The rail reports that the authorization was used on-chain but the settling transaction was not found; an operator will follow up at kevan@unykorn.org. Keep recovery.ticket as your claim. Do not sign a new payment. To ask again later, " + SAME_PAYMENT + ", and add _meta[\"genesis402/settle-ticket\"] = recovery.ticket." + http("X-SETTLE-TICKET") });
   } else if (settle) {
-    Object.assign(r, { ticket: settle, ticket_header: "X-SETTLE-TICKET", how_to_recover: "Wait about a minute, then " + SAME_PAYMENT + ", and add _meta[\"genesis402/settle-ticket\"] = recovery.ticket (genesis402_call also takes it as the settle_ticket argument). The ticket is sent only to the rail, as X-SETTLE-TICKET. The rail says that if the payment settled you get your result and are not charged twice." + http("X-SETTLE-TICKET") });
+    Object.assign(r, { ticket: settle, ticket_header: "X-SETTLE-TICKET", how_to_recover: "Wait about a minute, then " + SAME_PAYMENT + ", and add _meta[\"genesis402/settle-ticket\"] = recovery.ticket (or pass it as this tool's settle_ticket argument). The ticket is sent only to the rail, as X-SETTLE-TICKET. The rail says that if the payment settled you get your result and are not charged twice." + http("X-SETTLE-TICKET") });
   } else if (owed) {
-    Object.assign(r, { ticket: owed, ticket_header: "X-OWED-TICKET", how_to_recover: "The rail reports your payment settled but the task did not complete. To get the result, " + SAME_PAYMENT + ", and add _meta[\"genesis402/settle-ticket\"] = recovery.ticket (it is sent to the rail as X-OWED-TICKET). The rail says it re-delivers once at no extra cost. Keep the ticket private." + http("X-OWED-TICKET") });
+    Object.assign(r, { ticket: owed, ticket_header: "X-OWED-TICKET", how_to_recover: "The rail reports your payment settled but the task did not complete. To get the result, " + SAME_PAYMENT + ", and add _meta[\"genesis402/settle-ticket\"] = recovery.ticket (or pass it as this tool's settle_ticket argument; it is sent to the rail as X-OWED-TICKET). The rail says it re-delivers once at no extra cost. Keep the ticket private." + http("X-OWED-TICKET") });
   } else if (reason === "settlement_in_progress" || reason === "payment_in_progress") {
     r.how_to_recover = "An earlier request carrying this same payment is still being processed. Use the answer to that earlier request: it carries your result or a recovery ticket. Do not sign a new payment.";
   } else if (reason === "already_delivered" || reason === "tx_hash_already_consumed") {
@@ -243,6 +243,17 @@ function recoveryOf(url, body, reason) {
 }
 function mayHaveSettled(url, status, reason, body) {
   const obj = { mode: "PAYMENT_UNCONFIRMED", error: reason, message: MAY_HAVE_SETTLED, rail_status: status, recovery: recoveryOf(url, body, reason), paid: "unknown", payment_status: "may_have_settled" };
+  return { content: [{ type: "text", text: JSON.stringify(obj, null, 2) }], structuredContent: obj, isError: true };
+}
+// A recovery re-send (a ticket came with the payment) that this server will not forward: never a PaymentRequired and
+// never "nothing was charged", because the earlier payment may have moved money (re-review M-5).
+function recoveryRefused(url, ticketHdr, reason, detail) {
+  const [header, ticket] = ticketHdr;
+  const http = ` Recover over HTTP: POST recovery.resource with the same PAYMENT-SIGNATURE (base64 of the same PaymentPayload) and the header ${header}: <recovery.ticket>.`;
+  const how = reason === "recovery_quote_changed"
+    ? "The rail's quote for this tool changed since your earlier payment (price, pay-to address or lane), so this server will not forward that payment against the new quote. Do not sign a new payment." + http
+    : `The payment sent with this recovery ticket is not a valid x402 v2 PaymentPayload (${detail}), so it was not forwarded. Send the exact payment from your earlier attempt together with the ticket. Do not sign a new payment.` + http;
+  const obj = { mode: "PAYMENT_UNCONFIRMED", error: reason, message: MAY_HAVE_SETTLED, rail_status: null, recovery: { resource: url, ticket, ticket_header: header, how_to_recover: how }, paid: "unknown", payment_status: "may_have_settled" };
   return { content: [{ type: "text", text: JSON.stringify(obj, null, 2) }], structuredContent: obj, isError: true };
 }
 function paymentInProgress(url) {
@@ -377,7 +388,7 @@ async function callPaidOnce(name, params, url, init, { payer, paymentSignature, 
     if (q.unreachable) return quoteUnreachable();
     if (q.redirect) return redirectRefused(q.redirect);
     if (q.res.status !== 402) return q.res.ok ? ok({ mode: "FREE", paid: false, result: q.body }) : fail({ ...railFields(q.body), status: q.res.status, paid: false });
-    return forwardMetaPayment(url, init, q.challenge, payment, ticketHeaders, timeouts, requoteFrom(q.challenge));
+    return forwardMetaPayment(url, init, q.challenge, payment, ticketHdr, timeouts, requoteFrom(q.challenge));
   }
 
   const q = await probe(url, init, timeouts.quoteMs);
@@ -414,10 +425,13 @@ async function callPaidOnce(name, params, url, init, { payer, paymentSignature, 
 // x402 MCP transport: validate the caller's PaymentPayload, match it to a currently quoted exact lane,
 // forward it once to the configured rail in PAYMENT-SIGNATURE (base64 JSON), and map the answer back.
 // The payload is never logged and never echoed into a result.
-async function forwardMetaPayment(url, init, challenge, payment, ticketHeaders, timeouts, requote) {
+async function forwardMetaPayment(url, init, challenge, payment, ticketHdr, timeouts, requote) {
+  const ticketHeaders = ticketHdr ? { [ticketHdr[0]]: ticketHdr[1] } : {};
   const problem = payloadProblem(payment);
+  if (problem && ticketHdr) return recoveryRefused(url, ticketHdr, "invalid_payment_payload", problem);
   if (problem) return paymentRequired(challenge, url, `Invalid payment payload: ${problem}. It was not forwarded and nothing was charged.`);
   const matched = matchAccepted(exactAccepts(challenge), payment.accepted);
+  if (!matched && ticketHdr) return recoveryRefused(url, ticketHdr, "recovery_quote_changed");
   if (!matched) return paymentRequired(challenge, url, "No matching payment requirements found: the payment's accepted lane is not one this tool currently quotes. It was not forwarded and nothing was charged.");
   let res;
   try { res = await fetch(url, { ...init, headers: { ...init.headers, "PAYMENT-SIGNATURE": Buffer.from(JSON.stringify(payment), "utf8").toString("base64"), ...ticketHeaders }, signal: AbortSignal.timeout(timeouts.paidMs) }); }
@@ -645,8 +659,10 @@ export async function createServer({ payer = null, hosted = false, quoteStyle = 
     return callPaid(name, params || {}, { ...opts, paymentSignature: payment_signature, payment: paymentOf(extra), ticket: ticketOf(extra, settle_ticket) });
   });
   for (const [tool, endpoint, blurb, schema] of NAMED) {
+    // Every paid tool takes the recovery ticket as an argument too (re-review M-6): x402 MCP clients such as
+    // @x402/mcp build _meta themselves, so an argument is the only way they can send it on a named tool.
     if (CATALOG_OK && !CATALOG.has(endpoint)) continue;
-    server.registerTool(tool, { title: TITLES[tool] || tool, description: `${priceTag(endpoint)}. ${blurb} ${PAY_FLOW}`, inputSchema: { ...schema, ...PAY_ARG }, outputSchema: PAID_OUTPUT, annotations: { readOnlyHint: false, openWorldHint: true } }, async ({ payment_signature, ...p }, extra) => callPaid(endpoint, p, { ...opts, paymentSignature: payment_signature, payment: paymentOf(extra), ticket: ticketOf(extra, undefined) }));
+    server.registerTool(tool, { title: TITLES[tool] || tool, description: `${priceTag(endpoint)}. ${blurb} ${PAY_FLOW}`, inputSchema: { ...schema, ...PAY_ARG, ...TICKET_ARG }, outputSchema: PAID_OUTPUT, annotations: { readOnlyHint: false, openWorldHint: true } }, async ({ payment_signature, settle_ticket, ...p }, extra) => callPaid(endpoint, p, { ...opts, paymentSignature: payment_signature, payment: paymentOf(extra), ticket: ticketOf(extra, settle_ticket) }));
   }
   return server;
 }
