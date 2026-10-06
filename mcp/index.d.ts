@@ -16,6 +16,9 @@ export declare const PAYMENT_RESPONSE_META_KEY: "x402/payment-response";
  */
 export declare const SETTLE_TICKET_META_KEY: "genesis402/settle-ticket";
 
+/** Local payer: a payment whose outcome is unknown is kept and re-sent (never re-signed) on a retry for 30 minutes. */
+export declare const LOCAL_RECOVERY_WINDOW_MS: 1800000;
+
 /** Rail fetch timeouts in milliseconds: 20 s for a quote, 60 s for a request carrying a payment. */
 export declare const RAIL_TIMEOUTS: Readonly<{ quoteMs: 20000; paidMs: 60000 }>;
 
@@ -58,6 +61,8 @@ export interface CreateServerOptions {
    * "legacy": the 0.3.x success result with mode "QUOTE_ONLY". Defaults from GENESIS402_QUOTE_STYLE.
    */
   quoteStyle?: "x402" | "legacy";
+  /** Local payer: how long a payment whose outcome is unknown is kept and re-sent on a retry (default LOCAL_RECOVERY_WINDOW_MS). */
+  localRecoveryWindowMs?: number;
   /** Override the rail fetch timeouts (defaults: RAIL_TIMEOUTS). */
   timeouts?: { quoteMs?: number; paidMs?: number };
 }

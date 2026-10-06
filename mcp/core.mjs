@@ -328,9 +328,82 @@ function trackingFetch(input, init) {
   if (st) {
     const h = new Headers(input instanceof Request ? input.headers : undefined);
     if (init && init.headers) new Headers(init.headers).forEach((v, k) => h.set(k, v));
-    if (h.has("payment-signature") || h.has("x-payment")) st.sentPayment = true;
+    if (h.has("payment-signature") || h.has("x-payment")) {
+      st.sentPayment = true;
+      // Kept in memory only (never logged), so a retry can re-send this exact payment instead of signing again.
+      st.header = h.has("payment-signature") ? ["PAYMENT-SIGNATURE", h.get("payment-signature")] : ["X-PAYMENT", h.get("x-payment")];
+    }
   }
   return fetch(input, init);
+}
+
+// ---------------------------------------------------------------------------
+// Local payer recovery (re-review I-1). In local mode calling the tool IS paying, so after an answer that says the
+// payment may already have been taken, the server keeps the payment it signed (and the rail's ticket) in memory,
+// keyed by the rail endpoint and the normalized arguments, for LOCAL_RECOVERY_WINDOW_MS. A retry of the same call in
+// that window re-sends that exact payment (with the ticket) and never signs a new one; if the rail's quote changed
+// (payTo or amount), it refuses to sign. The entry is dropped when the re-send settles, when the rail says
+// settlement_failed (no money moved), or when the window ends.
+// ---------------------------------------------------------------------------
+export const LOCAL_RECOVERY_WINDOW_MS = 30 * 60 * 1000;
+// Per payer (the payment belongs to the key that signed it): payer -> Map(key -> { header: [name, value], payTo, amount, ticketHdr, at }).
+const LOCAL_ATTEMPTS = new WeakMap();
+const attemptsOf = (payer) => { let m = LOCAL_ATTEMPTS.get(payer); if (!m) { m = new Map(); LOCAL_ATTEMPTS.set(payer, m); } return m; };
+const localKey = (url, params) => createHash("sha256").update(url + "\n" + JSON.stringify(canon(params ?? {}))).digest("hex");
+function localAttempt(payer, key, windowMs) {
+  const m = attemptsOf(payer); const a = m.get(key);
+  if (a && Date.now() - a.at >= windowMs) { m.delete(key); return null; }
+  return a || null;
+}
+function rememberLocalAttempt(payer, key, entry) {
+  const m = attemptsOf(payer);
+  m.delete(key); m.set(key, entry);
+  while (m.size > 256) m.delete(m.keys().next().value);
+}
+const isMayHaveSettled = (r) => r && r.isError && r.structuredContent && r.structuredContent.payment_status === "may_have_settled";
+const reText = (r, sc) => ({ ...r, content: [{ type: "text", text: JSON.stringify(sc, null, 2) }], structuredContent: sc });
+// Local-mode recovery wording: the agent does not hold the payment, this server does.
+function withLocalRecovery(r, until) {
+  const sc = r.structuredContent;
+  const how = `This server kept the payment it signed for this call. Call this same tool again with the same arguments before ${until}: it re-sends that same payment${sc.recovery && sc.recovery.ticket ? " with the rail's recovery ticket" : ""} and signs nothing new. Do not pay for this call any other way.`;
+  return reText(r, { ...sc, recovery: { ...(sc.recovery || {}), how_to_recover: how } });
+}
+const REUSE_NOTE = "This retry re-sent the payment signed for the earlier attempt; no new payment was signed.";
+function withReuse(r) {
+  if (r.structuredContent) return reText(r, { ...r.structuredContent, reused_payment: true, reuse_note: REUSE_NOTE });
+  let o; try { o = JSON.parse(r.content[0].text); } catch { o = { message: r.content[0].text }; }
+  return { ...r, content: [{ type: "text", text: JSON.stringify({ ...o, reused_payment: true, reuse_note: REUSE_NOTE }, null, 2) }] };
+}
+async function resendLocal(payer, url, init, prior, key, ticketHdr, challenge, quote, timeouts, windowMs) {
+  const until = new Date(prior.at + windowMs).toISOString();
+  const lane = exactAccepts(challenge).find((a) => a.network === BASE && String(a.asset).toLowerCase() === BASE_USDC);
+  if (!lane || lane.payTo !== prior.payTo || lane.amount !== prior.amount) {
+    const t = ticketHdr || prior.ticketHdr;
+    const obj = { mode: "PAYMENT_UNCONFIRMED", error: "local_payment_unresolved", message: MAY_HAVE_SETTLED, rail_status: null,
+      recovery: { resource: url, ...(t ? { ticket: t[1], ticket_header: t[0] } : {}), how_to_recover: `This server already signed a payment for this call and its outcome is not known. The rail's quote has changed since (price or pay-to address), so this server will not re-send that payment and will not sign a second one for this call before ${until}.` + (t ? ` To recover it over HTTP, POST recovery.resource with the same payment and the header ${t[0]}: <recovery.ticket>; the operator can help at kevan@unykorn.org.` : " The operator can help at kevan@unykorn.org.") },
+      paid: "unknown", payment_status: "may_have_settled" };
+    return { content: [{ type: "text", text: JSON.stringify(obj, null, 2) }], structuredContent: obj, isError: true };
+  }
+  const t = ticketHdr || prior.ticketHdr;
+  const hk = paymentKey(decodeSignature(prior.header[1]) ?? prior.header[1]);
+  if (hk && INFLIGHT.has(hk)) return paymentInProgress(url);
+  if (hk) INFLIGHT.add(hk);
+  try {
+    let res, body = null, r;
+    try { res = await fetch(url, { ...init, headers: { ...init.headers, [prior.header[0]]: prior.header[1], ...(t ? { [t[0]]: t[1] } : {}) }, signal: AbortSignal.timeout(timeouts.paidMs) }); }
+    catch { res = null; }
+    if (!res) r = mayHaveSettled(url, null, "rail_unreachable", null);
+    else if (isRedirect(res)) r = mayHaveSettled(url, res.status, "rail_redirect_refused", null);
+    else { body = await res.json().catch(() => null); r = await mapPaidAnswer(res, body, { url, network: BASE, price: quote, requote: null }); }
+    const sc = r.structuredContent || {};
+    if (sc.paid === true || (res && res.status === 402 && objOf(body).error === "settlement_failed")) attemptsOf(payer).delete(key);
+    else if (isMayHaveSettled(r)) {
+      if (sc.recovery && sc.recovery.ticket) prior.ticketHdr = [sc.recovery.ticket_header, sc.recovery.ticket];
+      else if (t) prior.ticketHdr = t;
+      r = withLocalRecovery(r, until);
+    }
+    return withReuse(r);
+  } finally { if (hk) INFLIGHT.delete(hk); }
 }
 
 // payer: { paidFetch, maxUsd } for the local stdio server with its own key, or null.
@@ -338,7 +411,7 @@ function trackingFetch(input, init) {
 // payment: the CALLER's PaymentPayload from _meta["x402/payment"] (x402 MCP transport), or undefined.
 // ticket: the caller's recovery ticket (_meta["genesis402/settle-ticket"] or settle_ticket), or undefined.
 // quoteStyle: "x402" (default) answers an unpaid call with PaymentRequired; "legacy" keeps the 0.3.x QUOTE_ONLY result.
-async function callPaid(name, params, { payer = null, paymentSignature, payment, ticket, quoteStyle = "x402", timeouts = RAIL_TIMEOUTS } = {}) {
+async function callPaid(name, params, { payer = null, paymentSignature, payment, ticket, quoteStyle = "x402", timeouts = RAIL_TIMEOUTS, localRecoveryWindowMs = LOCAL_RECOVERY_WINDOW_MS } = {}) {
   let url;
   try { url = railUrl(name); } catch (e) { return fail({ error: "bad_endpoint_path", endpoint: name, message: e.message }); }
   // redirect: "manual" on every request: a payment header is never carried to another address.
@@ -352,17 +425,18 @@ async function callPaid(name, params, { payer = null, paymentSignature, payment,
   if (ticket !== undefined) {
     ticketHdr = ticketHeader(ticket);
     if (!ticketHdr) return fail({ error: "invalid_recovery_ticket", paid: false, message: "A recovery ticket must be exactly the recovery.ticket value from an earlier answer (the rail's settle_ticket, 32 hex characters, or owed_ticket, g402o_...). It was not forwarded and is not repeated here." });
-    if (payment === undefined && !paymentSignature) return fail({ error: "ticket_without_payment", paid: false, message: "A recovery ticket only works together with the SAME payment you sent before: put that payment back in _meta[\"x402/payment\"] (or payment_signature). Nothing was forwarded." });
+    // In local mode the server itself holds the payment it signed for this call, so the ticket alone is enough.
+    if (payment === undefined && !paymentSignature && !(payer && localAttempt(payer, localKey(url, params), localRecoveryWindowMs))) return fail({ error: "ticket_without_payment", paid: false, message: "A recovery ticket only works together with the SAME payment you sent before: put that payment back in _meta[\"x402/payment\"] (or payment_signature). Nothing was forwarded." });
   }
   const key = payment !== undefined ? paymentKey(payment) : paymentSignature ? paymentKey(decodeSignature(paymentSignature) ?? paymentSignature) : null;
   if (key && INFLIGHT.has(key)) return paymentInProgress(url);
   if (key) INFLIGHT.add(key);
   try {
-    return await callPaidOnce(name, params, url, init, { payer, paymentSignature, payment, ticketHdr, quoteStyle, timeouts });
+    return await callPaidOnce(name, params, url, init, { payer, paymentSignature, payment, ticketHdr, quoteStyle, timeouts, localRecoveryWindowMs });
   } finally { if (key) INFLIGHT.delete(key); }
 }
 
-async function callPaidOnce(name, params, url, init, { payer, paymentSignature, payment, ticketHdr, quoteStyle, timeouts }) {
+async function callPaidOnce(name, params, url, init, { payer, paymentSignature, payment, ticketHdr, quoteStyle, timeouts, localRecoveryWindowMs }) {
   const invalid = await preValidate(name, params, timeouts.quoteMs);
   if (invalid) return fail({ error: "invalid_input", endpoint: name, message: invalid.message, checked_by: "free /__validate - nothing was charged and no quote was requested" });
   const ticketHeaders = ticketHdr ? { [ticketHdr[0]]: ticketHdr[1] } : {};
@@ -408,18 +482,35 @@ async function callPaidOnce(name, params, url, init, { payer, paymentSignature, 
     });
   }
   if (!quote) return fail({ error: "no_base_usdc_lane" });
+  const lkey = localKey(url, params);
+  const prior = localAttempt(payer, lkey, localRecoveryWindowMs);
+  if (prior) return resendLocal(payer, url, init, prior, lkey, ticketHdr, challenge, quote, timeouts, localRecoveryWindowMs);
   if (quote.usd > payer.maxUsd) return fail({ error: "price_above_cap", quote, cap_usd: payer.maxUsd, message: `This call costs $${quote.usd}, above this server's GENESIS402_MAX_USD cap of $${payer.maxUsd}. Nothing was signed or paid. To pay it, restart the server with a higher GENESIS402_MAX_USD (examiner-dossier costs $0.75 and needs GENESIS402_MAX_USD=0.75).` });
-  const track = { sentPayment: false };
-  let res;
+  const track = { sentPayment: false, header: null };
+  let res, r;
   try { res = await SEND_TRACK.run(track, () => payer.paidFetch(url, { ...init, signal: AbortSignal.timeout(timeouts.paidMs) })); }
   catch (e) {
-    if (track.sentPayment) return mayHaveSettled(url, null, "rail_unreachable", null);
-    return fail({ error: "payment_not_made", paid: false, message: String(e?.message || e).slice(0, 300), quote, cap_usd: payer.maxUsd });
+    if (!track.sentPayment) return fail({ error: "payment_not_made", paid: false, message: String(e?.message || e).slice(0, 300), quote, cap_usd: payer.maxUsd });
+    r = mayHaveSettled(url, null, "rail_unreachable", null);
   }
-  if (isRedirect(res)) return track.sentPayment ? mayHaveSettled(url, res.status, "rail_redirect_refused", null) : redirectRefused(res.status);
-  const body = await res.json().catch(() => null);
-  if (res.status === 402 && !track.sentPayment) return fail({ ...railFields(body), error: "payment_not_made", status: 402, paid: false });
-  return mapPaidAnswer(res, body, { url, network: quote.network, price: quote, requote: null });
+  if (!r) {
+    if (isRedirect(res)) r = track.sentPayment ? mayHaveSettled(url, res.status, "rail_redirect_refused", null) : redirectRefused(res.status);
+    else {
+      const body = await res.json().catch(() => null);
+      if (res.status === 402 && !track.sentPayment) return fail({ ...railFields(body), error: "payment_not_made", status: 402, paid: false });
+      r = await mapPaidAnswer(res, body, { url, network: quote.network, price: quote, requote: null });
+    }
+  }
+  // Keep the payment this server signed when its outcome is unknown, so a retry re-sends it instead of signing again.
+  if (track.sentPayment && track.header && isMayHaveSettled(r)) {
+    const sent = objOf(objOf(decodeSignature(track.header[1])).accepted);
+    const lane = exactAccepts(challenge).find((a) => a.network === BASE && String(a.asset).toLowerCase() === BASE_USDC) || {};
+    const rc = r.structuredContent.recovery || {};
+    const entry = { header: track.header, payTo: str(sent.payTo, 120) || lane.payTo, amount: str(sent.amount, 40) || lane.amount, ticketHdr: rc.ticket ? [rc.ticket_header, rc.ticket] : null, at: Date.now() };
+    rememberLocalAttempt(payer, lkey, entry);
+    r = withLocalRecovery(r, new Date(entry.at + localRecoveryWindowMs).toISOString());
+  }
+  return r;
 }
 
 // x402 MCP transport: validate the caller's PaymentPayload, match it to a currently quoted exact lane,
@@ -489,6 +580,8 @@ const PAID_OUTPUT = {
     rail_message: z.string().optional().describe("The rail's own explanation."),
     how_to_recover: z.string().describe("What to do next. Never: sign a new payment.")
   }).optional().describe("PAYMENT_UNCONFIRMED: how to get the result for a payment that may already have been taken."),
+  reused_payment: z.boolean().optional().describe("Local payer only: true when this call re-sent the payment signed for an earlier attempt instead of signing a new one."),
+  reuse_note: z.string().optional().describe("Local payer only: says that the earlier payment was re-used."),
   extensions: z.record(z.any()).optional().describe("PAYMENT_REQUIRED: x402 extensions, when present."),
   price: QUOTE.nullable().optional().describe("The Base USDC quote. Present on PAYMENT_REQUIRED, QUOTE_ONLY and on PAID calls made by a local payer; null when the rail offered no Base USDC lane or the caller signed the payment."),
   resource: z.union([z.string(), z.object({ url: z.string(), description: z.string().optional(), mimeType: z.string().optional(), serviceName: z.string().optional(), tags: z.array(z.string()).optional() }).passthrough()]).optional().describe("PAYMENT_REQUIRED: the x402 ResourceInfo { url, description, mimeType }. QUOTE_ONLY: the full URL of the paid resource."),
@@ -633,9 +726,9 @@ const paymentOf = (extra) => metaValue(extra, PAYMENT_META_KEY);
 // The recovery ticket, from _meta or the settle_ticket argument. Two different tickets are refused (an object fails the format check).
 const ticketOf = (extra, arg) => { const m = metaValue(extra, SETTLE_TICKET_META_KEY); return m !== undefined && arg !== undefined && m !== arg ? { conflict: true } : m !== undefined ? m : arg; };
 
-export async function createServer({ payer = null, hosted = false, quoteStyle = process.env.GENESIS402_QUOTE_STYLE === "legacy" ? "legacy" : "x402", timeouts = {} } = {}) {
+export async function createServer({ payer = null, hosted = false, quoteStyle = process.env.GENESIS402_QUOTE_STYLE === "legacy" ? "legacy" : "x402", timeouts = {}, localRecoveryWindowMs = LOCAL_RECOVERY_WINDOW_MS } = {}) {
   const t = { ...RAIL_TIMEOUTS, ...timeouts };
-  const opts = { payer, quoteStyle, timeouts: t };
+  const opts = { payer, quoteStyle, timeouts: t, localRecoveryWindowMs };
   await loadCatalog();
   const server = new McpServer({ name: "genesis402", title: "Genesis402 by UnyKorn", version: VERSION }, { instructions: INSTRUCTIONS });
   const ro = { readOnlyHint: true, openWorldHint: true };
