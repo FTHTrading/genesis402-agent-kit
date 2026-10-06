@@ -120,23 +120,24 @@ Both dialects quote the same price to the same address in the same token. MPP di
 
 Live prices come from the rail's manifest; `genesis402_catalog` shows them. Every paid tool returns the receipt id and evidence hash with the result.
 
-## What is on the rail (360 endpoints)
+## What is on the rail (367 per-call endpoints)
 
 | Family | Count | Examples | Price |
 |---|---:|---|---|
-| Crypto prices | 72 | `/price/bitcoin`, `/price/ethereum` … | $0.003 |
-| DeFi and markets | 47 | `/defi/yields`, `/defi/stablecoins`, `/defi/chain/base`, `/defi/fees` | $0.003–$0.01 |
-| Chain reads: 10 EVM chains + BTC, SOL, XLM, XRP | 83 | `erc20-balance`, `evm-multi-chain-scan`, `evm-proof`, `xrpl-account`, `stellar-account`, `solana-account`, `btc-utxos` | $0.003–$0.008 |
-| Deterministic compute | 64 | hashes, encodings, ABI encode/decode, EIP-712, merkle, ENS | $0.003 |
-| Due diligence and risk | 10 | `/wallet-brief`, `/token-brief`, `screen-sanctions`, `holder-concentration`, `/risk` | $0.008–$0.25 |
+| Crypto prices | 77 | `/price/bitcoin`, `/price/ethereum`, `/token-price`, `/native-price` … | $0.003–$0.005 |
+| DeFi and markets | 48 | `/defi/yields`, `/defi/stablecoins`, `/defi/chain/base`, `/defi/fees`, `/agents/intake-01/market-snapshot` | $0.003–$0.02 |
+| Chain reads: 10 EVM chains + BTC, SOL, XLM, XRP | 91 | `erc20-balance`, `evm-multi-chain-scan`, `evm-proof`, `ens-resolve`, `xrpl-account`, `stellar-account`, `solana-account`, `btc-utxos` | $0.003–$0.008 |
+| Deterministic compute | 67 | hashes, encodings, ABI encode/decode, EIP-712, merkle, ENS namehash, `/json-canonical` | $0.003 |
+| Due diligence and risk | 13 | `/wallet-brief`, `/token-brief`, `screen-sanctions`, `token-concentration`, `/screen/name`, `/report/counterparty`, `/agents/evidence-01/dossier` | $0.006–$0.75 |
 | Public records | 12 | `/records/sec-financials`, `/records/sec-filings`, `/records/fx-rates`, `/records/treasury-yields`, `/records/vin-decode` | $0.003–$0.01 |
 | Research | 15 | `/research/arxiv-search`, `/research/doi`, `/research/npm-package`, `/research/wiki-summary` | $0.003 |
-| Web and domain intelligence | 15 | `/web/whois`, `/web/dns`, `/web/tls-cert`, `/web/email-check`, `/web-extract`, `/summarize-url` | $0.003–$0.004 |
+| Web and domain intelligence | 13 | `/web/whois`, `/web/dns`, `/web/tls-cert`, `/web/email-check`, `/web-extract`, `/summarize-url` | $0.003–$0.02 |
 | Places, time, weather | 10 | `/geo/geocode`, `/geo/weather-forecast`, `/geo/public-holidays` | $0.003 |
-| AI on our own GPU | 16 | `/v1/chat/completions` (OpenAI-compatible), `/v1/embeddings`, `/ai/extract`, `/ai/text-to-sql`, `/ai/summarize` | $0.003–$0.01 |
-| Proofs | 2 | `/prove`, `/json-canonical` | $0.003–$0.25 |
+| AI on our own GPU | 17 | `/v1/chat/completions` (OpenAI-compatible), `/v1/embeddings`, `/ai/extract`, `/ai/text-to-sql`, `/ai/summarize`, `/llm` | $0.003–$0.01 |
+| Proofs | 2 | `/prove`, `/verify-receipt` | $0.005–$0.25 |
+| Other | 2 | `/genesis-sim`, `/wallet-ops` | $0.25 |
 
-Per-call prices start at $0.003 (floor applied 2026-10-06). The live manifest and `genesis402_catalog` are the authoritative prices.
+Counts and price ranges are recomputed from the rail's free manifest (`/.well-known/x402`, generated 2026-10-06T06:03:27Z): 367 per-call endpoints, plus prepaid credit packs of $5 and $25, which are not per-call prices. Family rules are in `mcp/scripts/manifest-families.mjs`; refresh with `node mcp/scripts/readme-price-rows.mjs --write`. The live manifest and `genesis402_catalog` are the authoritative prices.
 
 Full list with schemas and live examples: [catalog](https://twin.unykorn.org/catalog), `/.well-known/x402`, `/openapi.json`.
 
