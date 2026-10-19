@@ -1,0 +1,17 @@
+genesis402-mcp smoke — https://twin.unykorn.org
+
+  PASS  manifest loads
+  PASS  manifest has the full catalog
+  PASS  every endpoint has a numeric price
+  PASS  per-call prices within $0.003–$0.75
+  PASS  all named tools map to live endpoints
+  PASS  paid endpoint challenges with 402
+  PASS  402 offers a Base USDC lane
+  PASS  quoted price matches the manifest
+  PASS  /health is free
+  PASS  unpaid probe stays discoverable (402, not 400)
+  PASS  /__validate rejects malformed input for free
+  PASS  /__validate explains why
+  PASS  /__validate accepts well-formed input
+
+13 passed, 0 failed

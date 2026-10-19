@@ -270,7 +270,11 @@ test("a malformed payment sent with a recovery ticket is refused without a Payme
 
 // ------------------------------------------------------------------ copy (recheck M-10)
 test("our recovery copy never mentions a refund; unresolved settlement names the operator contact", async () => {
-  assert.ok(!/refund/i.test(readFileSync(new URL("../core.mjs", import.meta.url), "utf8")), "core.mjs");
+  // 0.4.0: the rail's credit answers carry a JSON field literally named `refunded` (task-server.js handleCredit); core.mjs
+  // reads it by key and reports it as balance_restored. A key access is not copy, so those accesses are set aside here;
+  // every sentence this server writes is still checked.
+  const own = (src) => src.replace(/\b[A-Za-z_]+\.refunded\b|\brefunded\b(?=\s*[:=]|["'`])/g, "");
+  assert.ok(!/refund/i.test(own(readFileSync(new URL("../core.mjs", import.meta.url), "utf8"))), "core.mjs");
   assert.ok(!/refund/i.test(readFileSync(new URL("../README.md", import.meta.url), "utf8")), "mcp/README.md");
   const s = await connect();
   try {

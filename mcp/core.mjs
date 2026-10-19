@@ -19,7 +19,7 @@ import { isPaymentPayload } from "@x402/core/schemas";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 
-export const VERSION = "0.3.10";
+export const VERSION = "0.4.0";
 const ORIGIN = (process.env.GENESIS402_ORIGIN || "https://twin.unykorn.org").replace(/\/$/, "");
 const BASE = "eip155:8453";
 const BASE_USDC = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
@@ -37,6 +37,15 @@ const ENDPOINT_PATH_RE = /^\/[a-z0-9-]+(\/[a-z0-9-]+)*$/;
 export const PAYMENT_META_KEY = "x402/payment";
 export const PAYMENT_RESPONSE_META_KEY = "x402/payment-response";
 const MAX_PAYLOAD_BYTES = 16 * 1024;
+// Prepaid rail credit (fth-x402-site _ops_credits.cjs: "drawn down per call with the header `X-Genesis402-Credit: g402c_…`";
+// TOKEN_RE = /^g402c_[A-Za-z0-9_-]{43}$/). The token is a bearer secret: configured once, sent only to the configured
+// rail origin, never logged and never echoed into a result.
+export const CREDIT_HEADER = "X-Genesis402-Credit";
+const CREDIT_TOKEN_RE = /^g402c_[A-Za-z0-9_-]{43}$/;
+const CREDIT_TOKEN_RULE = "a rail credit token (g402c_ followed by 43 characters)";
+// Endpoints this server knows the path of even when the manifest does not list them yet. The verdict endpoint
+// (fth-x402-site verdict-p1 task-server.js CATALOG.verdict path '/v1/verdict') is not deployed at the time of 0.4.0.
+const KNOWN_PATHS = Object.freeze({ verdict: "/v1/verdict" });
 // Caller-supplied recovery ticket (the rail's settle_ticket or owed_ticket), forwarded only to the configured rail.
 export const SETTLE_TICKET_META_KEY = "genesis402/settle-ticket";
 // Every rail fetch has a timeout (review A I-1): 20 s for a quote (unpaid probe, /__validate, receipt lookup) and
@@ -78,7 +87,17 @@ const priceOf = (name) => {
 const priceTag = (name) => { const usd = priceOf(name); return usd == null ? "Paid (price from the live 402 quote)" : `Paid ($${usd} USDC)`; };
 // The real path from the manifest. Many endpoints do not live at "/" + name
 // (/v1/chat/completions, /defi/yields, /price/bitcoin ...). 0.2.0 assumed they did.
-const pathOf = (name) => { const s = CATALOG.get(name); try { return s && s.endpoint ? new URL(s.endpoint).pathname : "/" + name; } catch { return "/" + name; } };
+const pathOf = (name) => { const s = CATALOG.get(name); try { return s && s.endpoint ? new URL(s.endpoint).pathname : KNOWN_PATHS[name] || "/" + name; } catch { return KNOWN_PATHS[name] || "/" + name; } };
+// The rail's discovery document may flag an endpoint whose first call per wallet is free (ledger class `sample`).
+// Only then does a tool description say "first call free" (ADR-0022 string 12).
+const sampleOffered = (name) => { const s = CATALOG.get(name); return !!(s && (s.free_first_call === true || s.first_call_free === true)); };
+// Where a buyer tops up a credit: the rail's own credit-pack endpoints, read from its catalog (never typed here);
+// failing that, the paths the rail's own refusal names. Links only, no amounts of our own.
+function topUpLinks(railMessage) {
+  const packs = [...CATALOG.values()].filter((x) => /^credits-\d+$/.test(String(x.name))).sort((a, b) => Number(a.name.slice(8)) - Number(b.name.slice(8))).map((x) => ORIGIN + pathOf(x.name));
+  if (packs.length) return packs;
+  return [...new Set([...String(railMessage || "").matchAll(/\/credits\/\d+/g)].map((m) => ORIGIN + m[0]))];
+}
 
 function decodeChallenge(res, body) {
   const h = res.headers.get("payment-required");
@@ -138,10 +157,10 @@ function paymentRequiredObject(challenge, url, error, accepts) {
 }
 // isError result carrying PaymentRequired in structuredContent and, identically, in content[0].text.
 const paymentRequiredResult = (obj) => ({ content: [{ type: "text", text: JSON.stringify(obj) }], structuredContent: obj, isError: true });
-function paymentRequired(challenge, url, error) {
+function paymentRequired(challenge, url, error, extra) {
   const accepts = exactAccepts(challenge);
-  if (!accepts.length) return fail({ error: "no_exact_lane", paid: false, message: "The rail quoted no x402 exact lane for this endpoint, so it cannot be paid over MCP. Nothing was charged.", pay_first_lanes_http_only: otherLaneNetworks(challenge), resource: url });
-  return paymentRequiredResult(paymentRequiredObject(challenge, url, error, accepts));
+  if (!accepts.length) return fail({ error: "no_exact_lane", paid: false, message: "The rail quoted no x402 exact lane for this endpoint, so it cannot be paid over MCP. Nothing was charged.", pay_first_lanes_http_only: otherLaneNetworks(challenge), resource: url, ...(extra || {}) });
+  return paymentRequiredResult({ ...paymentRequiredObject(challenge, url, error, accepts), ...(extra || {}) });
 }
 
 // Structural check only; the rail verifies the signature and rebuilds the amount from its own price table.
@@ -169,10 +188,17 @@ function matchAccepted(accepts, accepted) {
 function settlementOf(res, body, network) {
   const pr = res.headers.get("payment-response") || res.headers.get("x-payment-response");
   if (pr) { try { const d = decodePaymentResponseHeader(pr); if (d && typeof d === "object" && "success" in d) return d; } catch {} }
-  const rc = body && body.receipt;
-  if (rc && typeof rc.tx_hash === "string" && rc.tx_hash) return { success: true, transaction: rc.tx_hash, network, ...(typeof rc.payer === "string" && rc.payer ? { payer: rc.payer } : {}) };
+  // task-server.js paid bodies carry receipt.tx_hash; the verdict response (verdict.responseFor) carries receipt.payment.tx_hash.
+  const rc = objOf(body && body.receipt); const pay = objOf(rc.payment);
+  const tx = typeof rc.tx_hash === "string" && rc.tx_hash ? rc.tx_hash : typeof pay.tx_hash === "string" && pay.tx_hash ? pay.tx_hash : null;
+  if (tx) return { success: true, transaction: tx, network, ...(typeof rc.payer === "string" && rc.payer ? { payer: rc.payer } : {}) };
   return null;
 }
+// The rail's free first call (ledger class `sample`, task-server.js deliverVerdictSample): receipt.sample true,
+// payment rail "sample", amount 0, no tx. Never a settlement, never a sale.
+const isSampleReceipt = (body) => { const rc = objOf(body && body.receipt); return rc.sample === true || rc.rail === "sample" || objOf(rc.payment).rail === "sample"; };
+const SAMPLE_NOTE = "This answer was the rail's free first call for this wallet (a sample). Nothing was settled or charged: the signed authorization was read, not submitted. It is not a sale and is not to be counted as one.";
+const sampleResult = (price, body) => ok({ mode: "SAMPLE", paid: false, sample: true, payment_status: "not_charged", charged_usd: 0, price, settlement: null, sample_note: SAMPLE_NOTE, result: body });
 const withPaymentResponse = (result, settle) => (settle ? { ...result, _meta: { [PAYMENT_RESPONSE_META_KEY]: settle } } : result);
 const isRedirect = (res) => res.status >= 300 && res.status < 400;
 const redirectRefused = (status) => fail({ error: "rail_redirect_refused", status, paid: false, message: "The rail answered with a redirect. This server never follows a redirect, so the request and any payment were not sent to another address." });
@@ -273,6 +299,7 @@ async function mapPaidAnswer(res, body, { url, network, price, requote }) {
   const b = objOf(body);
   const err = str(b.error, 80) || null;
   if (res.ok) {
+    if (isSampleReceipt(body)) return sampleResult(price, body);
     const settle = settlementOf(res, body, network);
     if (settle && settle.success === true) return withPaymentResponse(ok({ mode: "PAID", paid: true, payment_status: "settled", price, settlement: settle, result: body }), settle);
     // A PAYMENT-RESPONSE with success:false on a 2xx contradicts itself: never reported as paid (review A M-1).
@@ -411,7 +438,7 @@ async function resendLocal(payer, url, init, prior, key, ticketHdr, challenge, q
 // payment: the CALLER's PaymentPayload from _meta["x402/payment"] (x402 MCP transport), or undefined.
 // ticket: the caller's recovery ticket (_meta["genesis402/settle-ticket"] or settle_ticket), or undefined.
 // quoteStyle: "x402" (default) answers an unpaid call with PaymentRequired; "legacy" keeps the 0.3.x QUOTE_ONLY result.
-async function callPaid(name, params, { payer = null, paymentSignature, payment, ticket, quoteStyle = "x402", timeouts = RAIL_TIMEOUTS, localRecoveryWindowMs = LOCAL_RECOVERY_WINDOW_MS } = {}) {
+async function callPaid(name, params, { payer = null, credit = null, paymentSignature, payment, ticket, quoteStyle = "x402", timeouts = RAIL_TIMEOUTS, localRecoveryWindowMs = LOCAL_RECOVERY_WINDOW_MS } = {}) {
   let url;
   try { url = railUrl(name); } catch (e) { return fail({ error: "bad_endpoint_path", endpoint: name, message: e.message }); }
   // redirect: "manual" on every request: a payment header is never carried to another address.
@@ -432,11 +459,57 @@ async function callPaid(name, params, { payer = null, paymentSignature, payment,
   if (key && INFLIGHT.has(key)) return paymentInProgress(url);
   if (key) INFLIGHT.add(key);
   try {
-    return await callPaidOnce(name, params, url, init, { payer, paymentSignature, payment, ticketHdr, quoteStyle, timeouts, localRecoveryWindowMs });
+    return await callPaidOnce(name, params, url, init, { payer, credit, paymentSignature, payment, ticketHdr, quoteStyle, timeouts, localRecoveryWindowMs });
   } finally { if (key) INFLIGHT.delete(key); }
 }
 
-async function callPaidOnce(name, params, url, init, { payer, paymentSignature, payment, ticketHdr, quoteStyle, timeouts, localRecoveryWindowMs }) {
+// A probe answer that is not a 402: a free endpoint's result, or a refusal. 404 = the endpoint is not served by this
+// rail yet (the verdict endpoint before its deployment); nothing was sent with a payment or a credit.
+function notAQuote(q, name, url) {
+  if (q.res.ok) return ok({ mode: "FREE", paid: false, result: q.body });
+  if (q.res.status === 404) return fail({ error: "not_available_yet", endpoint: name, status: 404, paid: false, message: `${new URL(url).pathname} is not available yet on this rail (404). Nothing was charged. Try again later.` });
+  return fail({ ...railFields(q.body), status: q.res.status, paid: false });
+}
+
+// Send the call once with the credit header and map the rail's answer (task-server.js handleCredit):
+//   200 with receipt.rail "credits" (amount_usd 0, credit_usd = price) + credits { credit_id, balance_usd }  drawn and delivered
+//   401 credit_token_invalid / 402 credits_insufficient / 503 credits_temporarily_unavailable (nothing debited) -> quote-and-stop
+//   5xx with credits.refunded after a debit (the rail put the draw back on the balance)                        not paid, balance restored
+//   no answer, redirect, or an unexplained status after the request left                                         balance may have been drawn
+async function callWithCredit(url, init, challenge, quote, credit, timeouts, stopWithQuote) {
+  let res;
+  try { res = await fetch(url, { ...init, headers: { ...init.headers, [CREDIT_HEADER]: credit.token }, signal: AbortSignal.timeout(timeouts.paidMs) }); }
+  catch { return creditUnconfirmed(url, null, "rail_unreachable"); }
+  if (isRedirect(res)) return creditUnconfirmed(url, res.status, "rail_redirect_refused");
+  let body = null;
+  try { body = await res.json(); } catch (e) { if (e && (e.name === "TimeoutError" || e.name === "AbortError")) return creditUnconfirmed(url, res.status, "rail_unreachable"); }
+  const b = objOf(body); const err = str(b.error, 80) || null; const cr = objOf(b.credits);
+  // The rail's `refunded` flag is reported as balance_restored (ADR-0003 keeps the word out of this server's copy).
+  const creditsOut = (o) => { const out = {}; for (const k of ["credit_id", "debit_id", "balance_usd"]) if (o[k] !== undefined) out[k] = str(String(o[k]), 80); if (typeof o.refunded === "boolean") out.balance_restored = o.refunded; return out; };
+  if (res.ok) {
+    const rc = objOf(b.receipt);
+    if (rc.rail === "credits" || rc.settled_by === "prepaid credit" || objOf(rc.payment).rail === "credits") {
+      return ok({ mode: "PAID", paid: true, paid_with: "credit", payment_status: "settled", price: quote, settlement: null, credits: creditsOut(cr), result: body });
+    }
+    return ok({ mode: "PAID_UNCONFIRMED", paid: "unknown", paid_with: "credit", payment_status: "may_have_been_drawn", message: "The rail returned a result but no credit receipt, so whether the balance was drawn is not known. Check the balance at " + ORIGIN + "/credits/balance before paying for this call another way.", price: quote, settlement: null, credits: creditsOut(cr), result: body });
+  }
+  const railMsg = str(b.message, 600);
+  const stop = (status) => stopWithQuote(`${err}: ${railMsg || "the rail refused the credit"}`, { credit: { status, ...(b.credit_id !== undefined ? { credit_id: str(String(b.credit_id), 80) } : {}), ...(b.balance_usd !== undefined ? { balance_usd: str(String(b.balance_usd), 40) } : {}), ...(railMsg ? { rail_message: railMsg } : {}), top_up: topUpLinks(railMsg), balance_url: ORIGIN + "/credits/balance" } });
+  if (err === "credit_token_invalid") return stop("rejected");
+  if (err === "credits_insufficient") return stop("insufficient");
+  if (err === "credits_temporarily_unavailable") return stop("unavailable");
+  if (cr.refunded !== undefined) return fail({ ...railFields(body), status: res.status, paid: false, paid_with: "credit", credits: creditsOut(cr) });
+  if (b.charged === false || NOT_CHARGED.has(err) || (res.status >= 400 && res.status < 500 && res.status !== 409)) return fail({ ...railFields(body), status: res.status, paid: false, paid_with: "credit" });
+  return creditUnconfirmed(url, res.status, err || "rail_error", railMsg);
+}
+function creditUnconfirmed(url, status, reason, railMsg) {
+  const obj = { mode: "PAYMENT_UNCONFIRMED", error: "credit_call_unconfirmed", reason, paid: "unknown", paid_with: "credit", payment_status: "may_have_been_drawn", rail_status: status,
+    message: "The rail did not confirm this credit call, so the balance may have been drawn once for it. The rail puts a failed draw back on the balance by itself. Do not pay for this call another way until you have checked the balance.",
+    recovery: { resource: url, balance_url: ORIGIN + "/credits/balance", ...(railMsg ? { rail_message: railMsg } : {}), how_to_recover: "Check the balance, free, with GET " + ORIGIN + "/credits/balance sending the same X-Genesis402-Credit header. The rail puts a failed draw back on the balance; if the balance dropped and no result arrived, the operator can help at kevan@unykorn.org. Calling this tool again draws the balance again." } };
+  return { content: [{ type: "text", text: JSON.stringify(obj, null, 2) }], structuredContent: obj, isError: true };
+}
+
+async function callPaidOnce(name, params, url, init, { payer, credit, paymentSignature, payment, ticketHdr, quoteStyle, timeouts, localRecoveryWindowMs }) {
   const invalid = await preValidate(name, params, timeouts.quoteMs);
   if (invalid) return fail({ error: "invalid_input", endpoint: name, message: invalid.message, checked_by: "free /__validate - nothing was charged and no quote was requested" });
   const ticketHeaders = ticketHdr ? { [ticketHdr[0]]: ticketHdr[1] } : {};
@@ -461,25 +534,35 @@ async function callPaidOnce(name, params, url, init, { payer, paymentSignature, 
     const q = await probe(url, init, timeouts.quoteMs);
     if (q.unreachable) return quoteUnreachable();
     if (q.redirect) return redirectRefused(q.redirect);
-    if (q.res.status !== 402) return q.res.ok ? ok({ mode: "FREE", paid: false, result: q.body }) : fail({ ...railFields(q.body), status: q.res.status, paid: false });
+    if (q.res.status !== 402) return notAQuote(q, name, url);
     return forwardMetaPayment(url, init, q.challenge, payment, ticketHdr, timeouts, requoteFrom(q.challenge));
   }
 
   const q = await probe(url, init, timeouts.quoteMs);
   if (q.unreachable) return quoteUnreachable();
   if (q.redirect) return redirectRefused(q.redirect);
-  if (q.res.status !== 402) return q.res.ok ? ok({ mode: "FREE", paid: false, result: q.body }) : fail({ ...railFields(q.body), status: q.res.status, paid: false });
+  if (q.res.status !== 402) return notAQuote(q, name, url);
   const challenge = q.challenge;
   const quote = baseQuote(challenge);
+  const legacyQuote = (extra) => ok({
+    mode: "QUOTE_ONLY", paid: false, resource: url, price: quote,
+    also_accepted_networks: (challenge?.accepts || []).map((a) => a.network),
+    what_you_get: challenge?.resource?.description || challenge?.resource?.what_you_get,
+    payment_required_b64: q.res.headers.get("payment-required") || null,
+    how_to_pay: "Sign an x402 v2 payment for this quote with your own wallet (e.g. @x402/fetch, Coinbase AgentKit/CDP wallet) and call this tool again with payment_signature=<the PAYMENT-SIGNATURE header value>. Or call " + url + " directly over HTTP with any x402 client. This server never holds your keys.",
+    ...(extra || {})
+  });
+  // Prepaid credit: the quote above was shown first; the credit pays only under its cap. A refused credit never
+  // falls through to a signing key: it stops with the quote and the rail's top-up links.
+  if (credit) {
+    const usd = quote ? quote.usd : priceOf(name);
+    if (usd == null) return fail({ error: "price_unknown", paid: false, message: "The rail quoted no Base USDC lane and the catalog carries no price, so the credit cap cannot be checked. Nothing was sent with the credit." });
+    if (usd > credit.maxUsd) return fail({ error: "price_above_cap", quote, cap_usd: credit.maxUsd, paid: false, message: `This call costs $${usd}, above this server's GENESIS402_MAX_USD cap of $${credit.maxUsd}. Nothing was drawn from the credit. To pay it, restart the server with a higher GENESIS402_MAX_USD.` });
+    return callWithCredit(url, init, challenge, quote, credit, timeouts, (reason, extra) => (quoteStyle !== "legacy" ? paymentRequired(challenge, url, reason, extra) : legacyQuote(extra)));
+  }
   if (!payer) {
     if (quoteStyle !== "legacy") return paymentRequired(challenge, url, "Payment required to access this tool");
-    return ok({
-      mode: "QUOTE_ONLY", paid: false, resource: url, price: quote,
-      also_accepted_networks: (challenge?.accepts || []).map((a) => a.network),
-      what_you_get: challenge?.resource?.description || challenge?.resource?.what_you_get,
-      payment_required_b64: q.res.headers.get("payment-required") || null,
-      how_to_pay: "Sign an x402 v2 payment for this quote with your own wallet (e.g. @x402/fetch, Coinbase AgentKit/CDP wallet) and call this tool again with payment_signature=<the PAYMENT-SIGNATURE header value>. Or call " + url + " directly over HTTP with any x402 client. This server never holds your keys."
-    });
+    return legacyQuote();
   }
   if (!quote) return fail({ error: "no_base_usdc_lane" });
   const lkey = localKey(url, params);
@@ -538,6 +621,20 @@ export function createPayer({ network = BASE, client, maxUsd }) {
   return { paidFetch: wrapFetchWithPaymentFromConfig(trackingFetch, { schemes: [{ network, client }], spendControls: { maxAmountPerPayment: `$${maxUsd}` } }), maxUsd };
 }
 
+/**
+ * Prepaid rail credit from the environment, or null (quote-only) unless BOTH GENESIS402_LIVE=1 and a well-formed
+ * GENESIS402_CREDIT_TOKEN are set. Cap: GENESIS402_MAX_USD (default 0.25), the same rule as the local payer.
+ * The token value is never printed.
+ */
+export function creditFromEnv() {
+  const token = process.env.GENESIS402_CREDIT_TOKEN || "";
+  if (process.env.GENESIS402_LIVE !== "1" || !token) return null;
+  if (!CREDIT_TOKEN_RE.test(token)) { process.stderr.write(`[genesis402] GENESIS402_CREDIT_TOKEN is not ${CREDIT_TOKEN_RULE}; ignored, staying quote-only\n`); return null; }
+  const maxUsd = Number(process.env.GENESIS402_MAX_USD ?? "0.25");
+  if (!Number.isFinite(maxUsd) || maxUsd <= 0) { process.stderr.write(`[genesis402] GENESIS402_MAX_USD="${process.env.GENESIS402_MAX_USD}" is not a positive number; the credit is not used, staying quote-only\n`); return null; }
+  return { token, maxUsd };
+}
+
 export function localPayerFromEnv() {
   const key = process.env.GENESIS402_PAYER_KEY || "";
   if (process.env.GENESIS402_LIVE !== "1" || !key) return null;
@@ -566,11 +663,12 @@ const QUOTE = z.object({
 // mode and paid are optional so that a pure x402 PaymentRequired object (x402Version, error, resource, accepts,
 // extensions) validates as structuredContent too (review B minor M-1).
 const PAID_OUTPUT = {
-  mode: z.enum(["PAYMENT_REQUIRED", "QUOTE_ONLY", "PAID", "PAID_UNCONFIRMED", "PAYMENT_UNCONFIRMED", "FREE"]).optional().describe("PAYMENT_REQUIRED: an x402 PaymentRequired (isError result), nothing signed or charged. QUOTE_ONLY: legacy 0.3.x price quote. PAID: the call was paid and settled, result holds the data. PAID_UNCONFIRMED: the rail returned the data but no settlement evidence. PAYMENT_UNCONFIRMED (isError): a payment was sent and may have been taken; do not pay again, see recovery. FREE: the endpoint answered without payment."),
+  mode: z.enum(["PAYMENT_REQUIRED", "QUOTE_ONLY", "PAID", "PAID_UNCONFIRMED", "PAYMENT_UNCONFIRMED", "FREE", "SAMPLE"]).optional().describe("PAYMENT_REQUIRED: an x402 PaymentRequired (isError result), nothing signed or charged. QUOTE_ONLY: legacy 0.3.x price quote. PAID: the call was paid and settled, result holds the data. PAID_UNCONFIRMED: the rail returned the data but no settlement evidence. PAYMENT_UNCONFIRMED (isError): a payment was sent and may have been taken; do not pay again, see recovery. FREE: the endpoint answered without payment."),
   paid: z.union([z.boolean(), z.literal("unknown")]).optional().describe("true: a payment was settled for this call. false: nothing was charged. \"unknown\": a payment was sent and may already have been taken; do not pay again."),
-  payment_status: z.enum(["settled", "may_have_settled", "in_progress"]).optional().describe("settled: paid and settled. may_have_settled: the payment may have been taken; do not pay again, follow recovery.how_to_recover. in_progress: the same payment is being processed by an earlier call."),
+  payment_status: z.enum(["settled", "may_have_settled", "in_progress", "not_charged", "may_have_been_drawn"]).optional().describe("settled: paid and settled. may_have_settled: the payment may have been taken; do not pay again, follow recovery.how_to_recover. in_progress: the same payment is being processed by an earlier call."),
   message: z.string().optional().describe("PAYMENT_UNCONFIRMED or PAID_UNCONFIRMED: what to tell the user."),
   rail_status: z.number().int().nullable().optional().describe("PAYMENT_UNCONFIRMED: the rail's HTTP status, null if the rail did not answer."),
+  reason: z.string().optional().describe("PAYMENT_UNCONFIRMED (credit path): why the outcome is unknown (rail_unreachable, rail_redirect_refused, or the rail's error code)."),
   recovery: z.object({
     resource: z.string().optional().describe("The rail URL of the paid resource."),
     ticket: z.string().optional().describe("The rail's recovery ticket. Pass it back in _meta[\"genesis402/settle-ticket\"] (or settle_ticket on genesis402_call) together with the SAME payment."),
@@ -578,6 +676,7 @@ const PAID_OUTPUT = {
     tx_hash: z.string().optional().describe("Settlement transaction hash, when the rail gave one."),
     prior_receipt: z.string().optional().describe("Receipt id of an earlier delivery of this payment."),
     rail_message: z.string().optional().describe("The rail's own explanation."),
+    balance_url: z.string().optional().describe("Credit path: the rail's free balance endpoint (send the same X-Genesis402-Credit header)."),
     how_to_recover: z.string().describe("What to do next. Never: sign a new payment.")
   }).optional().describe("PAYMENT_UNCONFIRMED: how to get the result for a payment that may already have been taken."),
   reused_payment: z.boolean().optional().describe("Local payer only: true when this call re-sent the payment signed for an earlier attempt instead of signing a new one."),
@@ -594,7 +693,23 @@ const PAID_OUTPUT = {
   payment_required_b64: z.string().nullable().optional().describe("QUOTE_ONLY: the raw base64 PAYMENT-REQUIRED header, to sign with any x402 v2 client."),
   how_to_pay: z.string().optional().describe("PAYMENT_REQUIRED or QUOTE_ONLY: how to sign and resend the call."),
   settlement: z.any().optional().describe("PAID: settlement (success, transaction hash, network, payer), also returned in _meta[\"x402/payment-response\"]; null if none could be read."),
-  result: z.any().optional().describe("PAID or FREE: the endpoint's JSON result.")
+  result: z.any().optional().describe("PAID, SAMPLE or FREE: the endpoint's JSON result."),
+  paid_with: z.literal("credit").optional().describe("Present when this call was paid (or attempted) from the configured prepaid rail credit instead of an x402 payment."),
+  credits: z.object({ credit_id: z.string().optional(), debit_id: z.string().optional(), balance_usd: z.string().optional(), balance_restored: z.boolean().optional() }).optional().describe("Credit path: the rail's credit id and remaining balance after this call (balance_restored: true when the rail put a failed call's draw back on the balance). Never the token."),
+  credit: z.object({ status: z.enum(["rejected", "insufficient", "unavailable"]), credit_id: z.string().optional(), balance_usd: z.string().optional(), rail_message: z.string().optional(), top_up: z.array(z.string()), balance_url: z.string() }).optional().describe("PAYMENT_REQUIRED after a refused credit: why the configured credit did not pay (rejected = the rail does not recognise the token; insufficient = balance below the price; unavailable = the rail's credit store is down), the balance the rail reported, and where to top up (links to the rail's credit packs). Nothing was debited."),
+  sample: z.literal(true).optional().describe("SAMPLE: this was the rail's free first call for this wallet. Nothing was charged. Not a sale."),
+  sample_note: z.string().optional().describe("SAMPLE: what to tell the user."),
+  charged_usd: z.literal(0).optional().describe("SAMPLE: 0.")
+};
+const VERDICT_TYPES = ["address", "contract", "agent", "domain", "tx"];
+const VERDICT_CHAINS = ["base", "ethereum", "polygon", "arbitrum", "optimism", "bitcoin", "xrpl", "solana", "stellar"];
+// Request shape from fth-x402-site _ops_verdict.cjs validate(): subject { type, value, chain }. `anchor` is never offered or sent.
+const VERDICT_INPUT = {
+  subject: z.object({
+    type: z.enum(VERDICT_TYPES).describe("What the value is: address, contract, agent, domain or tx."),
+    value: z.string().min(1).max(256).describe("The address, contract address, agent name or id, domain name, or transaction hash, exactly as written."),
+    chain: z.enum(VERDICT_CHAINS).optional().describe("Chain the subject lives on. Defaults to base when omitted. Not used for a domain.")
+  }).describe("The one subject to screen.")
 };
 const CATALOG_OUTPUT = {
   origin: z.string().describe("Rail origin the catalog was read from."),
@@ -710,6 +825,9 @@ const TITLES = {
   genesis402_summarize: "Summarize text", genesis402_answer_from_text: "Answer a question from a document",
   genesis402_translate: "Translate text", genesis402_paper_search: "Search scholarly papers"
 };
+// Verdict tool copy: only strings from the ADR-0022 list of allowed strings (dispatch ADR-0022-verdict-marketing-copy-DRAFT.md,
+// 2026-10-19) joined by neutral connectives; no price text; no anchor, chain or Bitcoin claim (phase B, not live).
+const verdictDescription = (sample) => `${sample ? "first call free; " : ""}pay per call in USDC on Base; price shown before you pay. An independent verdict on one address, contract, agent, domain or transaction: verdict: clear / caution / block / unknown, a score from 0 to 100; higher means more caution, the reasons, the named sources, and a signed receipt. It is not legal advice; not a sanctions clearance; a screening signal for your own decision. ${PAY_FLOW}`;
 const PAY_FLOW = "Payment (x402 MCP transport): called without payment it returns an x402 PaymentRequired error result with the exact price (nothing is charged or signed); call again with your signed PaymentPayload in _meta[\"x402/payment\"] to receive the result, with settlement in _meta[\"x402/payment-response\"].";
 const TICKET_ARG = { settle_ticket: z.string().max(80).optional().describe("Optional. A recovery ticket from an earlier answer (recovery.ticket), sent together with the SAME payment to collect a result that may already be paid. Same as _meta[\"genesis402/settle-ticket\"].") };
 const PAY_ARG = { payment_signature: z.string().max(8000).optional().describe("Optional, for clients that cannot set _meta. An x402 v2 payment you signed for this call's price (the base64 PAYMENT-SIGNATURE header value). Prefer _meta[\"x402/payment\"]. Omit to get the price first; nothing is charged without a payment.") };
@@ -718,6 +836,7 @@ const INSTRUCTIONS = [
   "Genesis402 by UnyKorn: 360+ pay-per-call data and tool endpoints for agents, settled per call in USDC over x402 ($0.003 to $0.75 a call). No accounts or API keys.",
   "Pick a tool: use a dedicated genesis402_* tool when one fits (counterparty checks on a company and its parents, sanctions screening of names or addresses, company lookup, multi-chain balances, DeFi yields, SEC financials, email and domain checks, web page text, JSON extraction, summaries, answers from a document, translation, scholarly paper search, signed proofs). For anything else, search genesis402_catalog (free) by keyword, then call the endpoint by name with genesis402_call.",
   "Payment: genesis402_catalog and genesis402_receipt are free. Every other tool, called without payment, returns an x402 PaymentRequired tool error (isError, x402Version 2, accepts) with the exact price, and charges nothing. Show the price to the user before paying. To pay, sign one entry of accepts with the user's own wallet and call the same tool again with the PaymentPayload in _meta[\"x402/payment\"] (standard x402 MCP clients do this), or pass the base64 PAYMENT-SIGNATURE value as payment_signature. Settlement comes back in _meta[\"x402/payment-response\"]. A local server started with GENESIS402_LIVE=1 pays by itself, up to GENESIS402_MAX_USD per call.",
+  "Prepaid credit: a local server started with GENESIS402_LIVE=1 and GENESIS402_CREDIT_TOKEN (a rail credit token, bought by card or with one x402 payment) pays each call from that balance, under GENESIS402_MAX_USD, after showing the quote; the token is sent only to the rail and never shown. A refused or exhausted credit returns the PaymentRequired quote with `credit.top_up` links; nothing is debited. A result with mode SAMPLE was the rail's free first call for that wallet: nothing was charged, and it is not a purchase.",
   "Parameters are validated for free before any quote, so fix invalid_input errors before asking for payment. Risk and sanctions outputs are heuristic signals from public data, not KYC, compliance determinations, legal or investment advice; say so when you relay them."
 ].join("\n\n");
 
@@ -726,16 +845,23 @@ const paymentOf = (extra) => metaValue(extra, PAYMENT_META_KEY);
 // The recovery ticket, from _meta or the settle_ticket argument. Two different tickets are refused (an object fails the format check).
 const ticketOf = (extra, arg) => { const m = metaValue(extra, SETTLE_TICKET_META_KEY); return m !== undefined && arg !== undefined && m !== arg ? { conflict: true } : m !== undefined ? m : arg; };
 
-export async function createServer({ payer = null, hosted = false, quoteStyle = process.env.GENESIS402_QUOTE_STYLE === "legacy" ? "legacy" : "x402", timeouts = {}, localRecoveryWindowMs = LOCAL_RECOVERY_WINDOW_MS } = {}) {
+export async function createServer({ payer = null, hosted = false, creditToken = null, creditMaxUsd, quoteStyle = process.env.GENESIS402_QUOTE_STYLE === "legacy" ? "legacy" : "x402", timeouts = {}, localRecoveryWindowMs = LOCAL_RECOVERY_WINDOW_MS } = {}) {
   const t = { ...RAIL_TIMEOUTS, ...timeouts };
-  const opts = { payer, quoteStyle, timeouts: t, localRecoveryWindowMs };
+  let credit = null;
+  if (creditToken != null && creditToken !== "") {
+    if (typeof creditToken !== "string" || !CREDIT_TOKEN_RE.test(creditToken)) throw new Error(`creditToken is not ${CREDIT_TOKEN_RULE}`);
+    const cap = creditMaxUsd === undefined ? Number(process.env.GENESIS402_MAX_USD ?? "0.25") : Number(creditMaxUsd);
+    if (!Number.isFinite(cap) || cap <= 0) throw new Error("creditMaxUsd (or GENESIS402_MAX_USD) must be a positive number");
+    credit = { token: creditToken, maxUsd: cap };
+  }
+  const opts = { payer, credit, quoteStyle, timeouts: t, localRecoveryWindowMs };
   await loadCatalog();
   const server = new McpServer({ name: "genesis402", title: "Genesis402 by UnyKorn", version: VERSION }, { instructions: INSTRUCTIONS });
   const ro = { readOnlyHint: true, openWorldHint: true };
   server.registerTool("genesis402_catalog", { title: "List endpoints and prices (free)", description: "Free, no payment, read-only. Lists Genesis402 endpoints with name, HTTP path, USD price, title and parameter schema, read from the rail's live /.well-known/x402 manifest (refreshed every 10 minutes). Use it to find an endpoint that has no dedicated genesis402_* tool, then pass its exact name and parameters to genesis402_call. Filter by keyword to keep the list short (e.g. \"defi\", \"sec\", \"wiki\"); with no filter it returns every endpoint, up to 400. Returns the rail origin, total endpoint count, number matched, the current payer mode (QUOTE_ONLY, HOSTED or LIVE with its cap) and the matching endpoints.", inputSchema: { filter: z.string().max(60).optional().describe("Optional keyword to narrow the list, matched against endpoint name, title and tags, e.g. \"defi\", \"sec\", \"price\". Omit for all endpoints.") }, outputSchema: CATALOG_OUTPUT, annotations: ro }, async ({ filter }) => {
     await loadCatalog(); const f = (filter || "").toLowerCase();
     const rows = [...CATALOG.values()].filter((s) => !f || `${s.name} ${s.title || ""} ${(s.tags || []).join(" ")}`.toLowerCase().includes(f)).map((s) => ({ name: s.name, path: pathOf(s.name), price_usd: priceOf(s.name), title: s.title, parameters: s.parameters }));
-    return ok({ origin: ORIGIN, total_endpoints: CATALOG.size, matched: rows.length, payer_mode: payer ? `LIVE (cap $${payer.maxUsd})` : hosted ? "HOSTED: x402 PaymentRequired, pay with your own signed _meta[\"x402/payment\"] or payment_signature" : "QUOTE_ONLY", endpoints: rows.slice(0, 400) });
+    return ok({ origin: ORIGIN, total_endpoints: CATALOG.size, matched: rows.length, payer_mode: credit ? `CREDIT (cap $${credit.maxUsd}): prepaid rail credit, drawn per call after the quote` : payer ? `LIVE (cap $${payer.maxUsd})` : hosted ? "HOSTED: x402 PaymentRequired, pay with your own signed _meta[\"x402/payment\"] or payment_signature" : "QUOTE_ONLY", endpoints: rows.slice(0, 400) });
   });
   server.registerTool("genesis402_receipt", { title: "Look up a receipt (free)", description: "Free, no payment, read-only and idempotent. Fetches one receipt by id from the rail's public receipts feed (twin.unykorn.org/receipts) to confirm that a paid call was settled and delivered. Use after any paid call, or to check a genesis402_prove receipt, using the receipt id returned with that result. It does not list or search receipts; you need the exact id. Returns the receipt exactly as published: the task called, amount in USD, payment rail, settlement transaction hash, settler, payer and timestamp. An unknown id returns an error with HTTP status 404; nothing is charged either way.", inputSchema: { receipt_id: z.string().min(4).max(80).describe("The receipt id exactly as returned with a paid call result or by genesis402_prove, 4 to 80 characters.") }, outputSchema: RECEIPT_OUTPUT, annotations: ro }, async ({ receipt_id }) => {
     let r;
@@ -747,7 +873,7 @@ export async function createServer({ payer = null, hosted = false, quoteStyle = 
   });
   server.registerTool("genesis402_call", { title: "Call any endpoint", description: `Calls any of the ${CATALOG.size || "360+"} Genesis402 endpoints by name (DeFi, SEC filings, research, web/domain intel, AI text tools, multi-chain reads). Per-call prices $0.003 to $0.75 USDC; prepaid credit packs of $5 and $25 are also sold (credits-5, credits-25). Use for any endpoint without a dedicated tool; look up the name and parameters with genesis402_catalog first. Parameters are validated for free before any quote. Without payment (or a local payer) it returns an x402 PaymentRequired error result with the exact price and signs nothing; with a payment in _meta[\"x402/payment\"] (or payment_signature) it returns the result plus the settlement details.`, inputSchema: { endpoint: z.string().min(2).max(64).describe("Endpoint name exactly as listed by genesis402_catalog, e.g. \"defi-yields\" or \"wallet-brief\" (a leading slash is ignored)."), params: z.record(z.any()).optional().describe("Parameters for that endpoint as an object, matching the parameter schema shown in genesis402_catalog. Omit if the endpoint takes none."), ...PAY_ARG, ...TICKET_ARG }, outputSchema: PAID_OUTPUT, annotations: { readOnlyHint: false, openWorldHint: true } }, async ({ endpoint, params, payment_signature, settle_ticket }, extra) => {
     await loadCatalog(); const name = String(endpoint).replace(/^\//, "");
-    if (CATALOG_OK && !CATALOG.has(name)) return fail({ error: "unknown_endpoint", endpoint: name, did_you_mean: [...CATALOG.keys()].filter((k) => k.includes(name) || name.includes(k)).slice(0, 8) });
+    if (CATALOG_OK && !CATALOG.has(name) && !KNOWN_PATHS[name]) return fail({ error: "unknown_endpoint", endpoint: name, did_you_mean: [...CATALOG.keys()].filter((k) => k.includes(name) || name.includes(k)).slice(0, 8) });
     if (!CATALOG_OK && !ENDPOINT_PATH_RE.test("/" + name)) return fail({ error: "bad_endpoint_name", paid: false, message: "The endpoint catalog is unavailable right now, so only a plain endpoint name (lowercase letters, digits and hyphens, optionally separated by /) is accepted. Nothing was sent." });
     return callPaid(name, params || {}, { ...opts, paymentSignature: payment_signature, payment: paymentOf(extra), ticket: ticketOf(extra, settle_ticket) });
   });
@@ -757,5 +883,8 @@ export async function createServer({ payer = null, hosted = false, quoteStyle = 
     if (CATALOG_OK && !CATALOG.has(endpoint)) continue;
     server.registerTool(tool, { title: TITLES[tool] || tool, description: `${priceTag(endpoint)}. ${blurb} ${PAY_FLOW}`, inputSchema: { ...schema, ...PAY_ARG, ...TICKET_ARG }, outputSchema: PAID_OUTPUT, annotations: { readOnlyHint: false, openWorldHint: true } }, async ({ payment_signature, settle_ticket, ...p }, extra) => callPaid(endpoint, p, { ...opts, paymentSignature: payment_signature, payment: paymentOf(extra), ticket: ticketOf(extra, settle_ticket) }));
   }
+  // Verdict API (POST /v1/verdict): registered whether or not the manifest lists it yet; a rail 404 answers "not available yet".
+  server.registerTool("genesis402_verdict", { title: "Verdict: independent verdict on an address, contract, agent, domain or transaction", description: verdictDescription(sampleOffered("verdict")), inputSchema: { ...VERDICT_INPUT, ...PAY_ARG, ...TICKET_ARG }, outputSchema: PAID_OUTPUT, annotations: { readOnlyHint: false, openWorldHint: true } },
+    async ({ subject, payment_signature, settle_ticket }, extra) => callPaid("verdict", { subject }, { ...opts, paymentSignature: payment_signature, payment: paymentOf(extra), ticket: ticketOf(extra, settle_ticket) }));
   return server;
 }

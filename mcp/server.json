@@ -9,12 +9,12 @@
     "subfolder": "mcp"
   },
   "websiteUrl": "https://twin.unykorn.org/catalog",
-  "version": "0.3.10",
+  "version": "0.4.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "genesis402-mcp",
-      "version": "0.3.10",
+      "version": "0.4.0",
       "transport": {
         "type": "stdio"
       },
@@ -32,6 +32,12 @@
         {
           "name": "GENESIS402_PAYER_KEY",
           "description": "Private key of a Base wallet holding USDC, used only when GENESIS402_LIVE=1.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "GENESIS402_CREDIT_TOKEN",
+          "description": "A prepaid Genesis402 credit token (g402c_...), used only when GENESIS402_LIVE=1. Each call is drawn from that balance after the quote; sent only to the rail, never shown.",
           "isRequired": false,
           "isSecret": true
         },

@@ -1,0 +1,20 @@
+genesis402-mcp 0.4.0 staging run, DRY RUN, 2026-10-19T06:03:25Z
+Rail https://twin.unykorn.org; payer 0x68ed1E5B90a6262d43335b2E8Aaa668cD0038821 (vault "Genesis402 test payer"); budget $0.10; at most $0.01 per call.
+Check before paying: the payer must be in the rail's INTERNAL_WALLETS so these count as tests, not sales (not verified by this script).
+DRY RUN (nothing is signed or paid) against https://twin.unykorn.org; payer 0x68ed1E5B90a6262d43335b2E8Aaa668cD0038821; budget $0.10
+[PASS] 0. Preflight (manifest, payer balance): check-address listed at $0.01; payer Base USDC $0.049
+[DRY] 1. Pay on Base via _meta (reference client): quote OK, would pay $0.01 to 0x7d9a65d06dcc435a52D5880C6310Bd6E96c156DB
+[DRY] 2. Replay the same payment: needs the payment from scenario 1
+[DRY] 3. Bad signature: not sent in a dry run (it carries a payment header)
+[DRY] 4. Legacy payment_signature: quote OK, would sign $0.01 and send it as payment_signature
+[DRY] 5a. Local payer (GENESIS402_LIVE=1 path) pays one $0.01 call at the default $0.25 cap: would pay through createPayer + ExactEvmScheme
+[PASS] 5b. Local payer refuses a quote above its cap (the $0.25 quote is never paid): counterparty-report quote refused with price_above_cap at a $0.10 cap; nothing signed (the default $0.25 cap does not refuse a $0.25 quote; that path is covered offline)
+[SKIPPED] 6a. Polygon lane: quote parses; dry run, not paid; payer Polygon USDC $0.00, so --pay would skip it
+[SKIPPED] 6b. Solana lane: quote parses; not paid: this package has no Solana signer (@x402/svm is not a dependency) and the run opens only the Base/Polygon EVM test payer
+[NOT RUN] 7. Recovery (owed and settle tickets): cannot be forced on the live rail; covered offline by mcp/test/payment-recovery.test.mjs, recheck-recovery.test.mjs and local-payer-recovery.test.mjs
+[PASS] 8. Batch refusal and per-IP limit (local http.mjs): batch -> 400 -32600; burst 3 then 429 for one IP
+[PASS] 9. Local logs hold no signature, nonce or ticket: 0 values checked against 1 log chunks and the transcript; none found
+TOTAL signed: $0.00 (budget $0.10); confirmed on-chain: $0.00
+
+Report: C:\Users\Kevan\genesis402-agent-kit\.forge\staging-run-2026-10-19T060325Z.md
+No scenario failed.
