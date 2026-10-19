@@ -86,7 +86,17 @@ export async function startFakeRail() {
     requests: [],          // { method, path, rawUrl, headers, body }
     payments: [],          // decoded payment objects that reached a task route
     origin: null,
-    challenge(path) {
+    // Prepaid credits as the rail answers them (task-server.js verdictPrelude :905-912 and handleCredit :962-985).
+    // credits: Map token -> { credit_id, balance_micros }. creditsMode "unavailable" = store unreadable (503, nothing debited).
+    credits: new Map(),
+    creditsMode: "ok",
+    creditRequests: [],      // the X-Genesis402-Credit values that reached a task route
+    onCredit: null,          // optional async (req, res, json, token) => handled?
+    // Verdict API: "absent" (404, not deployed) | "ok" (paid 200, receipt.sample false) | "sample" (free first call: receipt.sample true)
+    verdictMode: "absent",
+    verdictInCatalog: false,
+    verdictFreeFirstCall: false,
+    challenge(path, amount) {
       return {
         x402Version: 2,
         error: "Payment required",
@@ -99,13 +109,31 @@ export async function startFakeRail() {
           tags: ["EVM", "RPC", "onchain data", "multi-chain", "infra", "ai", "agents", "genesis402", "unykorn"],
           what_you_get: "Per chain: native balance, nonce, code.", parameters: { address: "0x..." }, deterministic: false, typical_execution_ms: 900
         },
-        accepts: rail.lanes ? rail.lanes() : [...railExactLanes(rail.amount), ...payFirstLanes()],
+        accepts: rail.lanes ? rail.lanes() : [...railExactLanes(amount || rail.amount), ...payFirstLanes()],
         lanes_withheld: { networks: ["xrpl:mainnet", "stellar:pubnet"], reason: "pay_first_lanes_are_flat_priced" },
         extensions: { bazaar: { info: { input: { type: "http", method: "POST" } } } },
         alternatives: { mpp: { scheme: "Payment" } }
       };
     }
   };
+  // null = accepted (the caller debits and answers); otherwise [status, body, headers] copied from the rail's credit refusals.
+  function creditAnswer(token, task, amount) {
+    rail.creditRequests.push(token);
+    if (rail.creditsMode === "unavailable") return [503, { error: "credits_temporarily_unavailable", charged: false, message: "Prepaid credits are temporarily unavailable. Nothing was run and nothing was debited. Retry shortly, or pay this call with x402." }, { "retry-after": "60" }];
+    const acct = rail.credits.get(token);
+    if (!acct) return [401, { error: "credit_token_invalid", charged: false, message: "The X-Genesis402-Credit token is not recognised. Nothing was run and nothing was debited." }];
+    const price = Number(amount);
+    if (acct.balance_micros < price) return [402, { error: "credits_insufficient", charged: false, credit_id: acct.credit_id, balance_usd: (acct.balance_micros / 1e6).toFixed(6), price_usd: (price / 1e6).toFixed(6), message: "This credit balance is too low for " + task + ". Nothing was run and nothing was debited. Top up at /credits/5 or /credits/25, or pay this call with x402." }];
+    acct.balance_micros -= price;
+    return null;
+  }
+  function verdictBody(payment, extras) {
+    const body = { type: "verdict", verdict: "clear", score: 3, reasons: [], sources: [{ name: "OFAC SDN", published_at: "2026-10-18" }],
+      subject: { type: "address", chain: "base", value_sha256: "ab".repeat(32) }, generated_at: "2026-10-19T00:00:00.000Z", disclaimer: "This is an independent verdict from automated screening of public lists, not legal advice." };
+    const receipt = { id: "g402-00000000000000dd", sha256: "cd".repeat(32), signed_by: "issuer-2026", sample: payment.sample === true, verify: "/receipts/g402-00000000000000dd/verify",
+      payment: { rail: payment.rail, amount_usd: payment.amount_usd, tx_hash: payment.tx_hash }, ...(extras || {}) };
+    return { ...body, receipt };
+  }
   const decode = (h) => {
     const s = String(h).trim();
     if (s.startsWith("{")) { try { return JSON.parse(s); } catch { return null; } }
@@ -119,18 +147,51 @@ export async function startFakeRail() {
 
     if (url.pathname === "/.well-known/x402") {
       if (rail.manifestStatus !== 200) return json(rail.manifestStatus, { error: "down" });
-      return json(200, { x402Version: 2, services: [
+      const services = [
         { name: "evm-multi-chain-scan", endpoint: rail.origin + "/evm-multi-chain-scan", price: { usd: 0.005 }, title: "EVM multi-chain scan", tags: ["evm"] },
-        { name: "screen-sanctions", endpoint: rail.origin + "/screen-sanctions", price: 0.003, title: "Screen sanctions", tags: ["risk"] }
-      ] });
+        { name: "screen-sanctions", endpoint: rail.origin + "/screen-sanctions", price: 0.003, title: "Screen sanctions", tags: ["risk"] },
+        // Prepaid credit packs as the rail lists them (task-server.js:541-556): bought with x402, drawn down with X-Genesis402-Credit.
+        { name: "credits-5", endpoint: rail.origin + "/credits/5", price: { usd: 5 }, title: "Prepaid credits: $5", tags: ["prepaid credits"] },
+        { name: "credits-25", endpoint: rail.origin + "/credits/25", price: { usd: 25 }, title: "Prepaid credits: $25", tags: ["prepaid credits"] }
+      ];
+      // The verdict entry appears only once the endpoint is live; its price is unpublished (price.usd null, task-server.js:1419).
+      if (rail.verdictInCatalog) services.push({ name: "verdict", endpoint: rail.origin + "/v1/verdict", price: { usd: null, note: "quoted in the 402 response of the endpoint" }, title: "Verdict API", category: "compliance", tags: ["verdict"], ...(rail.verdictFreeFirstCall ? { free_first_call: true } : {}) });
+      return json(200, { x402Version: 2, services });
     }
     if (url.pathname === "/__validate") {
       let j = {}; try { j = JSON.parse(body); } catch {}
       const addr = j?.params?.address;
       if (j.name === "evm-multi-chain-scan" && !(typeof addr === "string" && /^0x[0-9a-fA-F]{40}$/.test(addr))) return json(200, { checked: true, valid: false, message: "address must be 0x followed by 40 hex characters" });
+      if (j.name === "verdict" && !(j.params && j.params.subject && typeof j.params.subject.value === "string")) return json(200, { checked: true, valid: false, message: "subject must be an object: {type, value, chain}" });
       return json(200, { checked: true, valid: true });
     }
+    // Verdict API (task 19, fth-x402-site verdict-p1 worktree): absent (404) until deployed. Paid answers copy
+    // verdict.responseFor(): the body plus receipt { id, sha256, signed_by, sample, verify, payment: { rail, amount_usd, tx_hash } }.
+    if (url.pathname === "/v1/verdict") {
+      if (rail.verdictMode === "absent") return json(404, { error: "not_found" });
+      const credit = req.headers["x-genesis402-credit"];
+      const header = req.headers["x-payment"] || req.headers["payment-signature"];
+      if (!credit && !header) {
+        const c = rail.challenge(url.pathname, "20000");
+        return json(402, c, { "payment-required": Buffer.from(JSON.stringify(c)).toString("base64") });
+      }
+      if (credit) { const r = creditAnswer(credit, "verdict", "20000"); if (r) return json(...r); }
+      else rail.payments.push(decode(header));
+      const sample = !credit && rail.verdictMode === "sample";
+      return json(200, verdictBody({ sample, rail: credit ? "credits" : sample ? "sample" : "base:usdc", amount_usd: credit || sample ? 0 : 0.02, tx_hash: sample || credit ? null : TX_PAID }, credit ? { credits: { credit_id: "cr_000000000001", balance_usd: "4.980000" } } : null));
+    }
     if (url.pathname === "/evm-multi-chain-scan" || url.pathname === "/screen-sanctions") {
+      const credit = req.headers["x-genesis402-credit"];
+      if (credit) {
+        if (rail.onCredit && (await rail.onCredit(req, res, json, credit))) return;
+        if (rail.mode === "hang") return;
+        if (rail.mode === "drop") { req.socket.destroy(); return; }
+        const r = creditAnswer(credit, url.pathname.slice(1), rail.amount);
+        if (r) return json(...r);
+        if (rail.mode === "credit_task_failed") return json(500, { error: "task_execution_failed", credits: { credit_id: "cr_000000000001", debit_id: "db_000000000001", refunded: true, balance_usd: "4.995000" }, message: "The task did not complete. The debit was refunded to your credit balance." });
+        return json(200, { ok: true, data: { chains_active: ["base"] }, credits: { credit_id: "cr_000000000001", balance_usd: "4.995000" },
+          receipt: { receipt_id: "g402-00000000000000cc", task: url.pathname.slice(1), rail: "credits", tx_hash: null, credit_id: "cr_000000000001", debit_id: "db_000000000001", amount_usd: 0, credit_usd: 0.005, paid: "$0.005000 from prepaid credit cr_000000000001", settled_by: "prepaid credit", payer: null, at: "2026-10-06T00:00:00.000Z" } });
+      }
       const header = req.headers["x-payment"] || req.headers["payment-signature"];
       if (!header) {
         if (rail.onProbe && rail.onProbe(req, res, json)) return;
@@ -156,10 +217,13 @@ export async function startFakeRail() {
   rail.reset = () => {
     rail.mode = "ok"; rail.requests.length = 0; rail.payments.length = 0; rail.amount = "5000"; rail.paidDelayMs = 0;
     rail.manifestStatus = 200; rail.lanes = null; rail.onPaid = null; rail.onProbe = null; rail.redirectTo = null;
+    rail.credits.clear(); rail.creditsMode = "ok"; rail.creditRequests.length = 0; rail.onCredit = null;
+    rail.verdictMode = "absent"; rail.verdictInCatalog = false; rail.verdictFreeFirstCall = false;
   };
   rail.taskRequests = () => rail.requests.filter((r) => r.method === "POST" && !r.path.startsWith("/__") && r.path !== "/.well-known/x402");
   rail.paidRequests = () => rail.taskRequests().filter((r) => r.headers["x-payment"] || r.headers["payment-signature"]);
-  rail.probeRequests = () => rail.taskRequests().filter((r) => !(r.headers["x-payment"] || r.headers["payment-signature"]));
+  rail.creditPaidRequests = () => rail.taskRequests().filter((r) => r.headers["x-genesis402-credit"]);
+  rail.probeRequests = () => rail.taskRequests().filter((r) => !(r.headers["x-payment"] || r.headers["payment-signature"] || r.headers["x-genesis402-credit"]));
   return rail;
 }
 
@@ -176,6 +240,8 @@ export async function startSink() {
 
 // Shared test helpers.
 export const SIG = "0x" + "5a".repeat(65);           // marker: must never appear in any log or result
+// A well-formed rail credit token (TOKEN_RE in _ops_credits.cjs: 'g402c_' + 43 base64url chars). Marker: never in a log or result.
+export const CREDIT_TOKEN = "g402c_" + "Q7".repeat(21) + "z";
 export const NONCE = "0x" + "c4".repeat(32);
 export function validPayload(origin, accepted = exactLanes()[0], { sig = SIG, value } = {}) {
   return {

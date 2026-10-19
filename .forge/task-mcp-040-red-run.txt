@@ -1,0 +1,460 @@
+✖ mcp/: no forbidden claim word outside the approved negations (14.1016ms)
+✖ creditFromEnv: null unless GENESIS402_LIVE=1 and a well-formed GENESIS402_CREDIT_TOKEN are both set (478.7418ms)
+✖ creditFromEnv: a token that is not a g402c_ token is ignored with a warning that never shows the value (0.5693ms)
+✖ createServer({ creditToken }) refuses a malformed token without echoing it (35.2818ms)
+✖ with a credit token: the quote is read first (free), then the call is sent once with X-Genesis402-Credit and nothing else (49.8065ms)
+✔ the credit token never appears in a result, in structuredContent, in _meta, or in any log (30.7785ms)
+✖ a rejected token (rail 401 credit_token_invalid) falls back to the x402 PaymentRequired quote-and-stop, with the rail's reason and top-up links (22.7712ms)
+✖ an exhausted balance (rail 402 credits_insufficient) falls back to PaymentRequired with the balance the rail reported and the top-up links (21.6088ms)
+✖ credits store unavailable (rail 503) falls back to PaymentRequired and says nothing was debited (16.2178ms)
+✖ a quote above the credit cap is refused before the token is sent (14.8069ms)
+✖ a caller's own _meta payment wins over the configured credit: the token is not sent (19.9373ms)
+✖ credit path with a local payer key configured too: the credit is used and the key signs nothing; a rejected credit stops with the quote, it does not fall through to the key (27.2715ms)
+✖ no answer after the credit call left: the result says the balance may have been drawn, presents no PaymentRequired, and points at /credits/balance (12.027ms)
+✖ task fails after the debit (rail 500, credits.refunded true): not paid, and the refund is reported (16.4809ms)
+✖ invalid input is refused by the free /__validate before the token is sent (14.1729ms)
+✖ genesis402_catalog reports the payer mode as CREDIT (10.8848ms)
+✖ the x402 path is unchanged: without a credit token a hosted server still answers PaymentRequired and forwards a _meta payment (18.6073ms)
+✖ hosted: a sample answer is labelled SAMPLE, paid false, sample true, no settlement and no x402/payment-response (536.7766ms)
+✖ reference client @x402/mcp: a sample comes back as a plain result with no paymentResponse (24.0521ms)
+✖ local payer: a sample is labelled the same way, one signature, and nothing is kept for recovery (17.6106ms)
+✖ a paid (non-sample) verdict is PAID with the settlement read from receipt.payment.tx_hash (19.9416ms)
+✖ a credit-paid verdict is never a sample: PAID via credit, sample false (13.6958ms)
+✖ the verdict tool says 'first call free' only when the rail's discovery document flags the endpoint (25.2036ms)
+✖ genesis402_verdict is listed even while the rail's catalog has no verdict entry, with subject {type,value,chain} and no anchor (554.8141ms)
+✖ the tool description is built only from ADR-0022 approved strings: no price text, no forbidden word, no anchor claim (33.7041ms)
+✖ an unpaid call POSTs /v1/verdict with {params:{subject}} and no anchor key, and returns the PaymentRequired quote (18.4649ms)
+✖ rail 404 (endpoint not deployed yet) is answered with a plain 'not available yet' error: nothing charged, no quote (15.2344ms)
+✖ a paid call returns the rail's verdict response shape: body fields plus receipt {id, sha256, signed_by, sample, verify, payment} (14.7998ms)
+✔ subject validation happens in the server: a bad type or chain is refused before anything is sent (12.5129ms)
+✖ genesis402_call with endpoint 'verdict' also resolves to /v1/verdict when the catalog lacks it (14.8729ms)
+✖ README and CHANGELOG mention the verdict tool without any price for it (0.8683ms)
+ℹ tests 31
+ℹ suites 0
+ℹ pass 2
+ℹ fail 29
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1139.5081
+
+✖ failing tests:
+
+test at test\claims-gate.test.mjs:34:1
+✖ mcp/: no forbidden claim word outside the approved negations (14.1016ms)
+  AssertionError [ERR_ASSERTION]: forbidden claim words:
+  test\free-sample.test.mjs:128: "approved" in: assert.ok(t.description.includes("first call free"), "ADR-0022 approved string 12, only when the rail offers it");
+  + actual - expected
+  
+  + [
+  +   'test\\free-sample.test.mjs:128: "approved" in: assert.ok(t.description.includes("first call free"), "ADR-0022 approved string 12, only when the rail offers it");'
+  + ]
+  - []
+  
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/claims-gate.test.mjs:48:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.start (node:internal/test_runner/test:1177:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:385:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: [ 'test\\free-sample.test.mjs:128: "approved" in: assert.ok(t.description.includes("first call free"), "ADR-0022 approved string 12, only when the rail offers it");' ],
+    expected: [],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at test\credit-token.test.mjs:41:1
+✖ creditFromEnv: null unless GENESIS402_LIVE=1 and a well-formed GENESIS402_CREDIT_TOKEN are both set (478.7418ms)
+  TypeError: core.creditFromEnv is not a function
+      at file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/credit-token.test.mjs:42:45
+      at withEnv (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/credit-token.test.mjs:35:22)
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/credit-token.test.mjs:42:22)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:385:3)
+
+test at test\credit-token.test.mjs:52:1
+✖ creditFromEnv: a token that is not a g402c_ token is ignored with a warning that never shows the value (0.5693ms)
+  TypeError: core.creditFromEnv is not a function
+      at file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/credit-token.test.mjs:55:127
+      at withEnv (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/credit-token.test.mjs:35:22)
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/credit-token.test.mjs:55:19)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7)
+
+test at test\credit-token.test.mjs:62:1
+✖ createServer({ creditToken }) refuses a malformed token without echoing it (35.2818ms)
+  AssertionError [ERR_ASSERTION]: Missing expected rejection.
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/credit-token.test.mjs:63:3)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    operator: 'rejects',
+    diff: 'simple'
+  }
+
+test at test\credit-token.test.mjs:69:1
+✖ with a credit token: the quote is read first (free), then the call is sent once with X-Genesis402-Credit and nothing else (49.8065ms)
+  AssertionError [ERR_ASSERTION]: {"content":[{"type":"text","text":"{\"x402Version\":2,\"error\":\"Payment required to access this tool\",\"resource\":{\"url\":\"http://127.0.0.1:52934/evm-multi-chain-scan\",\"mimeType\":\"application/json\",\"description\":\"Scan one address across 10 EVM chains. Use to find where an address is active.\"},\"accepts\":[{\"scheme\":\"exact\",\"network\":\"eip155:8453\",\"amount\":\"5000\",\"asset\
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/credit-token.test.mjs:73:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: true,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at test\credit-token.test.mjs:108:1
+✖ a rejected token (rail 401 credit_token_invalid) falls back to the x402 PaymentRequired quote-and-stop, with the rail's reason and top-up links (22.7712ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /credit_token_invalid/. Input:
+  
+  'Payment required to access this tool'
+  
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/credit-token.test.mjs:117:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'Payment required to access this tool',
+    expected: /credit_token_invalid/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at test\credit-token.test.mjs:128:1
+✖ an exhausted balance (rail 402 credits_insufficient) falls back to PaymentRequired with the balance the rail reported and the top-up links (21.6088ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /credits_insufficient/. Input:
+  
+  'Payment required to access this tool'
+  
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/credit-token.test.mjs:136:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'Payment required to access this tool',
+    expected: /credits_insufficient/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at test\credit-token.test.mjs:146:1
+✖ credits store unavailable (rail 503) falls back to PaymentRequired and says nothing was debited (16.2178ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /credits_temporarily_unavailable/. Input:
+  
+  'Payment required to access this tool'
+  
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/credit-token.test.mjs:153:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'Payment required to access this tool',
+    expected: /credits_temporarily_unavailable/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at test\credit-token.test.mjs:158:1
+✖ a quote above the credit cap is refused before the token is sent (14.8069ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'Payment required to access this tool'
+  - 'price_above_cap'
+  
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/credit-token.test.mjs:163:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'Payment required to access this tool',
+    expected: 'price_above_cap',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test\credit-token.test.mjs:169:1
+✖ a caller's own _meta payment wins over the configured credit: the token is not sent (19.9373ms)
+  TypeError: rail.creditRequests is not a function
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/credit-token.test.mjs:177:23)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7)
+
+test at test\credit-token.test.mjs:182:1
+✖ credit path with a local payer key configured too: the credit is used and the key signs nothing; a rejected credit stops with the quote, it does not fall through to the key (27.2715ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + undefined
+  - 'credit'
+  
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/credit-token.test.mjs:188:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: 'credit',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test\credit-token.test.mjs:200:1
+✖ no answer after the credit call left: the result says the balance may have been drawn, presents no PaymentRequired, and points at /credits/balance (12.027ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'Payment required to access this tool'
+  - 'credit_call_unconfirmed'
+  
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/credit-token.test.mjs:207:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'Payment required to access this tool',
+    expected: 'credit_call_unconfirmed',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test\credit-token.test.mjs:217:1
+✖ task fails after the debit (rail 500, credits.refunded true): not paid, and the refund is reported (16.4809ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + undefined
+  - 'credit'
+  
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/credit-token.test.mjs:225:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: 'credit',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test\credit-token.test.mjs:232:1
+✖ invalid input is refused by the free /__validate before the token is sent (14.1729ms)
+  TypeError: rail.creditRequests is not a function
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/credit-token.test.mjs:237:23)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7)
+
+test at test\credit-token.test.mjs:241:1
+✖ genesis402_catalog reports the payer mode as CREDIT (10.8848ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /^CREDIT/. Input:
+  
+  'QUOTE_ONLY'
+  
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/credit-token.test.mjs:245:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'QUOTE_ONLY',
+    expected: /^CREDIT/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at test\credit-token.test.mjs:250:1
+✖ the x402 path is unchanged: without a credit token a hosted server still answers PaymentRequired and forwards a _meta payment (18.6073ms)
+  TypeError: rail.creditRequests is not a function
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/credit-token.test.mjs:263:23)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7)
+
+test at test\free-sample.test.mjs:33:1
+✖ hosted: a sample answer is labelled SAMPLE, paid false, sample true, no settlement and no x402/payment-response (536.7766ms)
+  AssertionError [ERR_ASSERTION]: {"content":[{"type":"text","text":"MCP error -32602: Tool genesis402_verdict not found"}],"isError":true}
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/free-sample.test.mjs:37:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:385:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: true,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at test\free-sample.test.mjs:54:1
+✖ reference client @x402/mcp: a sample comes back as a plain result with no paymentResponse (24.0521ms)
+  AssertionError [ERR_ASSERTION]: {"content":[{"type":"text","text":"MCP error -32602: Tool genesis402_verdict not found"}],"isError":true,"paymentMade":false}
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/free-sample.test.mjs:59:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: true,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at test\free-sample.test.mjs:65:1
+✖ local payer: a sample is labelled the same way, one signature, and nothing is kept for recovery (17.6106ms)
+  AssertionError [ERR_ASSERTION]: {"content":[{"type":"text","text":"MCP error -32602: Tool genesis402_verdict not found"}],"isError":true}
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/free-sample.test.mjs:71:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: true,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at test\free-sample.test.mjs:84:1
+✖ a paid (non-sample) verdict is PAID with the settlement read from receipt.payment.tx_hash (19.9416ms)
+  AssertionError [ERR_ASSERTION]: {"content":[{"type":"text","text":"MCP error -32602: Tool genesis402_verdict not found"}],"isError":true}
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/free-sample.test.mjs:89:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: true,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at test\free-sample.test.mjs:100:1
+✖ a credit-paid verdict is never a sample: PAID via credit, sample false (13.6958ms)
+  AssertionError [ERR_ASSERTION]: {"content":[{"type":"text","text":"MCP error -32602: Tool genesis402_verdict not found"}],"isError":true}
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/free-sample.test.mjs:106:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: true,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at test\free-sample.test.mjs:114:1
+✖ the verdict tool says 'first call free' only when the rail's discovery document flags the endpoint (25.2036ms)
+  AssertionError [ERR_ASSERTION]: tool listed
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/free-sample.test.mjs:120:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at test\verdict-tool.test.mjs:42:1
+✖ genesis402_verdict is listed even while the rail's catalog has no verdict entry, with subject {type,value,chain} and no anchor (554.8141ms)
+  AssertionError [ERR_ASSERTION]: listed
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/verdict-tool.test.mjs:47:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:385:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at test\verdict-tool.test.mjs:58:1
+✖ the tool description is built only from ADR-0022 approved strings: no price text, no forbidden word, no anchor claim (33.7041ms)
+  TypeError: Cannot read properties of undefined (reading 'description')
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/verdict-tool.test.mjs:63:43)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7)
+
+test at test\verdict-tool.test.mjs:72:1
+✖ an unpaid call POSTs /v1/verdict with {params:{subject}} and no anchor key, and returns the PaymentRequired quote (18.4649ms)
+  TypeError: Cannot read properties of undefined (reading 'slice')
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/verdict-tool.test.mjs:78:90)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7)
+
+test at test\verdict-tool.test.mjs:90:1
+✖ rail 404 (endpoint not deployed yet) is answered with a plain 'not available yet' error: nothing charged, no quote (15.2344ms)
+  TypeError: Cannot read properties of undefined (reading 'error')
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/verdict-tool.test.mjs:97:21)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7)
+
+test at test\verdict-tool.test.mjs:106:1
+✖ a paid call returns the rail's verdict response shape: body fields plus receipt {id, sha256, signed_by, sample, verify, payment} (14.7998ms)
+  AssertionError [ERR_ASSERTION]: {"content":[{"type":"text","text":"MCP error -32602: Tool genesis402_verdict not found"}],"isError":true}
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/verdict-tool.test.mjs:112:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: true,
+    expected: true,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at test\verdict-tool.test.mjs:137:1
+✖ genesis402_call with endpoint 'verdict' also resolves to /v1/verdict when the catalog lacks it (14.8729ms)
+  TypeError: Cannot read properties of undefined (reading 'slice')
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/verdict-tool.test.mjs:143:90)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1313:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7)
+
+test at test\verdict-tool.test.mjs:148:1
+✖ README and CHANGELOG mention the verdict tool without any price for it (0.8683ms)
+  AssertionError [ERR_ASSERTION]: README lists the tool
+      at TestContext.<anonymous> (file:///C:/Users/Kevan/genesis402-agent-kit/mcp/test/verdict-tool.test.mjs:150:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
