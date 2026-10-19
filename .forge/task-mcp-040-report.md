@@ -43,8 +43,13 @@ publishes (section 6).
   validate/buildBody/responseFor; `anchor:true` is refused with 400 (Operator ruling 2026-10-19), so the tool never offers it.
 - Discovery document: `task-server.js` catalogServices (verdict `price: { usd: null }`, `price_unpublished: true`). It
   carries NO free-first-call flag today, so "first call free" cannot be read from discovery yet (section 4, item 3).
-- Approved strings: `C:\UnyKorn-Sync\war-room\orchestrator\dispatch\ADR-0022-verdict-marketing-copy-DRAFT.md` (DRAFT;
-  F-19-2 open). The description uses strings 1, 4, 5, 6, 7, 13 and (conditionally) 12.
+- Approved strings: `C:\UnyKorn-Sync\war-room\orchestrator\dispatch\ADR-0022-verdict-marketing-copy-DRAFT.md`, status
+  ACCEPTED by founder 2026-10-19 (F-19-2 resolved; the dispatcher relayed this after the GREEN commit). The description
+  uses strings 1, 4, 5, 6, 7, 13 and (conditionally) 12. The ADR keeps a counsel read of its REGULATED rows (2, 3, 6, 11)
+  as a separate open item before those exact strings appear on a public page; row 6 is in this tool's description.
+  Price: the ADR allows the price the rail returns in its 402 quote to be shown, which is what the tool does
+  (`price` and `accepts` copied from the 402); no typed price exists in the description, README or CHANGELOG
+  (`verdict-tool.test.mjs` asserts both).
 
 ## 3. Tests: RED then GREEN (pasted)
 
@@ -164,8 +169,9 @@ shasum `8ac0724e6b130304bf534be092014fdf36c0231d`. Not published; npm still serv
 
 ## 6. Release checklist (Kevan runs; nothing below was executed)
 
-Preconditions: this branch reviewed (Phase 4, two reviewers for `sec=HIGH`), merged to `main`, F-19-2 decided for the
-verdict wording (or the tool left in; it is harmless while the endpoint 404s but its description is ADR-0022 DRAFT text).
+Preconditions: this branch reviewed (Phase 4, two reviewers for `sec=HIGH`), merged to `main`. F-19-2 is resolved
+(ADR-0022 ACCEPTED 2026-10-19); the counsel read of the ADR's REGULATED rows, including row 6 used in the tool
+description, is the ADR's own remaining item before public surfaces carry them.
 
 1. **Publish to npm + MCP Registry (the normal path, GitHub Actions `release-mcp.yml`, OIDC, no tokens):**
    ```bash
@@ -208,6 +214,7 @@ verdict wording (or the tool left in; it is harmless while the endpoint 404s but
 
 - Phase 4 review, two reviewers, one running the credit path against the live rail with a real credit (a purchase:
   Kevan's call, and the payer must be in `INTERNAL_WALLETS` so it is not booked as a sale).
+- Counsel read of ADR-0022 rows 2, 3, 6, 11 (the ADR's own open item); row 6 is in the verdict tool description.
 - Rail repo: set `free_first_call: true` on the verdict discovery entry when P1 ships; the tool then says "first call free".
 - Hosted per-call credit token (deviation 2) if wanted.
 - HawkScan not run (`HAWK_API_KEY` unset).
