@@ -809,7 +809,7 @@ const NAMED = [
       from: z.string().min(2).max(40).optional().describe("Source language as a name or ISO code. Omit to auto-detect.") }],
   ["genesis402_paper_search", "openalex-search",
     "Search scholarly literature in OpenAlex and get works with citation counts and open-access links. Use to find research, prior art or the most-cited work on a topic. For preprints by recency search arXiv (arxiv-search) and for one known DOI use crossref-doi, both through genesis402_call. Returns up to limit works, ranked by relevance or by citations.",
-    { q: z.string().min(2).max(300).describe("Search terms, e.g. 'zero-knowledge proof rollups' or an exact paper title."),
+    { q: z.string().min(2).max(300).describe("Search terms, e.g. 'stablecoin settlement latency' or an exact paper title."),
       from_year: z.number().int().min(1900).max(2100).optional().describe("Only works published in or after this year, e.g. 2020. Omit for all years."),
       sort: z.enum(["relevance", "cited"]).optional().describe("'relevance' (default) or 'cited' for most-cited first."),
       limit: z.number().int().min(1).max(50).optional().describe("How many works to return, 1 to 50. Defaults to 10.") }]

@@ -150,6 +150,10 @@ shasum `8ac0724e6b130304bf534be092014fdf36c0231d`. Not published; npm still serv
    `README.md:232` "MIT licensed"; `CHANGELOG.md:69` "ADR-approved wording" (0.3.1 history, not rewritten). Zero
    affirmative uses. The test `claims-gate.test.mjs` enforces exactly this (forbidden words allowed only inside those
    negations and the three fixed phrases) over all of `mcp/`.
+   **Cleared after the dispatcher's acceptance (2026-10-19):** the paper-search example now reads "stablecoin settlement
+   latency" and the README footer "MIT License"; both allowances were removed from the gate first (RED: exactly those two
+   hits), then the text changed (GREEN). Remaining tolerated hits in shipped files: the two "not a clearance" negations
+   and ADR-0022 string 6 only.
 8. **M-10 copy gate scoped.** `recheck-recovery.test.mjs` greps `core.mjs` for "refund". The rail's credit JSON field is
    literally `refunded`; `core.mjs` reads it by key and reports it as `balance_restored`. The test now strips key
    accesses before grepping; every sentence this server writes is still checked (our copy says "back on the balance").

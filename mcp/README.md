@@ -229,6 +229,6 @@ node smoke.mjs      # read-only checks against the live rail; never pays
 node boot-test.mjs  # boots over stdio and lists the tools a client would see
 ```
 
-UnyKorn LLC (Wyoming). MIT licensed. Changes: [CHANGELOG](https://github.com/FTHTrading/genesis402-agent-kit/blob/main/mcp/CHANGELOG.md).
+UnyKorn LLC (Wyoming). MIT License. Changes: [CHANGELOG](https://github.com/FTHTrading/genesis402-agent-kit/blob/main/mcp/CHANGELOG.md).
 Discovery: [`/.well-known/x402`](https://twin.unykorn.org/.well-known/x402) ·
 Receipts: [`/receipts`](https://twin.unykorn.org/receipts)
