@@ -55,14 +55,19 @@ async function client() {
 const call = async (c, name, args) => { const r = await c.callTool({ name, arguments: args }); return { r, j: r.structuredContent || null }; };
 
 try {
-  ok(VERSION === "0.3.13", "version is 0.3.13", VERSION);
+  ok(VERSION === "0.4.0", "version is 0.4.0", VERSION);
   let c = await client();
   // quote: the 402's specialist block passes through unchanged
   let { r, j } = await call(c, "genesis402_call", { endpoint: "price-bitcoin", params: {} });
   ok(!r.isError && j.mode === "QUOTE_ONLY" && j.seller.specialist === "prices" && j.seller.collector === 95721 && j.seller.agent_id === 95721 && j.seller.source === "rail" && j.seller.pay_to === TREASURY && j.price.payTo === TREASURY, "quote: the specialist seller from the 402 is kept (agent_id 95721 until minted), payTo untouched", j && j.seller);
   ok(j.receipts_url === "https://twin.unykorn.org/receipts?agent=prices", "quote: the receipts link is the specialist's feed", j.receipts_url);
-  // paid with a caller-signed payment: no 402 in hand, the manifest names the specialist
-  ({ r, j } = await call(c, "genesis402_call", { endpoint: "price-bitcoin", params: {}, payment_signature: "sig" }));
+  // paid with a caller-signed payment: quote guard verifies 402 lane and keeps the specialist seller
+  const validSig = Buffer.from(JSON.stringify({
+    x402Version: 2,
+    accepted: { scheme: "exact", network: "eip155:8453", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", amount: "3000", payTo: TREASURY },
+    payload: { authorization: { to: TREASURY, value: "3000" } }
+  })).toString("base64");
+  ({ r, j } = await call(c, "genesis402_call", { endpoint: "price-bitcoin", params: {}, payment_signature: validSig }));
   ok(j.mode === "PAID" && j.seller.specialist === "prices" && j.seller.collector === 95721 && j.seller.source === "rail" && /agents\/prices\/registration\.json$/.test(j.seller.card) && /receipts\?agent=prices$/.test(j.receipts_url), "paid (caller-signed): the seller is the specialist the manifest names", j.seller);
   // free answer
   ({ r, j } = await call(c, "genesis402_call", { endpoint: "hash", params: {} }));
@@ -99,7 +104,7 @@ try {
   ok(/## How this rail uses ERC-8004/.test(readme) && /collector/i.test(readme) && /specialist/i.test(readme) && /validation/i.test(readme) && /receipt/i.test(readme), "README has the section 'How this rail uses ERC-8004' (collector, specialists, validation, receipts)");
   ok(!/zero-know|insur|guarante|licen[cs]ed|custod|bitgo|fireblocks|falconx/i.test(readme.split("## How this rail uses ERC-8004")[1] || "x-forbidden"), "that section carries no forbidden wording");
   const pkg = JSON.parse(fs.readFileSync("./package.json", "utf8")); const sj = JSON.parse(fs.readFileSync("./server.json", "utf8"));
-  ok(pkg.version === "0.3.13" && sj.version === "0.3.13" && sj.packages.every((p) => p.version === "0.3.13") && /0\.3\.13/.test(fs.readFileSync("./CHANGELOG.md", "utf8").split("\n").slice(0, 8).join("\n")), "package.json, server.json and CHANGELOG carry 0.3.13");
+  ok(pkg.version === "0.4.0" && sj.version === "0.4.0" && sj.packages.every((p) => p.version === "0.4.0") && /0\.4\.0/.test(fs.readFileSync("./CHANGELOG.md", "utf8").split("\n").slice(0, 8).join("\n")), "package.json, server.json and CHANGELOG carry 0.4.0");
   ok(/specialists-test\.mjs/.test(pkg.scripts.test), "npm test runs this test");
 } catch (e) { console.error("SPECIALISTS TEST ERROR", e); fails++; }
 srv.close();
