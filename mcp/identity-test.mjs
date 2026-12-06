@@ -83,7 +83,12 @@ try {
   ok(j && j.seller && j.seller.agent_id === 96494 && j.price.payTo === DESK_SELLER.pay_to, "quote: a desk seller named by the 402 is kept (96494), not replaced by 95721", j && j.seller);
 
   mode = "rail"; c = await client();
-  ({ r, j } = await call(c, "genesis402_call", { endpoint: "check-address", params: {}, payment_signature: "sig" }));
+  const validSig = Buffer.from(JSON.stringify({
+    x402Version: 2,
+    accepted: { scheme: "exact", network: "eip155:8453", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", amount: "10000", payTo: TREASURY },
+    payload: { authorization: { to: TREASURY, value: "10000" } }
+  })).toString("base64");
+  ({ r, j } = await call(c, "genesis402_call", { endpoint: "check-address", params: {}, payment_signature: validSig }));
   ok(j && j.mode === "PAID" && j.seller && j.seller.agent_id === 95721 && j.receipts_url === "https://twin.unykorn.org/receipts", "paid result: seller and receipts link present", j);
 
   ({ r, j } = await call(c, "genesis402_receipt", { receipt_id: "rcpt1" }));

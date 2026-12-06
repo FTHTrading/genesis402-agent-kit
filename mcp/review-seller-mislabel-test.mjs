@@ -25,6 +25,11 @@ await loadCatalog(true);
 const s = await createServer({ payer: null, hosted: false }); const [a, b] = InMemoryTransport.createLinkedPair(); const c = new Client({ name: "t", version: "1" }); await Promise.all([s.connect(a), c.connect(b)]);
 let r = await c.callTool({ name: "genesis402_call", arguments: { endpoint: "dossier", params: {} } });
 ok(r.structuredContent.seller.agent_id === 96494, "quote on desk route names 96494", r.structuredContent.seller);
-r = await c.callTool({ name: "genesis402_call", arguments: { endpoint: "dossier", params: {}, payment_signature: "sig" } });
+const validSig = Buffer.from(JSON.stringify({
+  x402Version: 2,
+  accepted: { scheme: "exact", network: "eip155:8453", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", amount: "10000", payTo: DESK },
+  payload: { authorization: { to: DESK, value: "10000" } }
+})).toString("base64");
+r = await c.callTool({ name: "genesis402_call", arguments: { endpoint: "dossier", params: {}, payment_signature: validSig } });
 ok(r.structuredContent.mode === "PAID" && r.structuredContent.seller.agent_id === 96494, "PAID (payment_signature) on desk route names 96494, not the rail 95721", r.structuredContent.seller);
 srv.close(); console.log(fails ? "FAILED " + fails : "ALL PASSED"); process.exit(fails ? 1 : 0);

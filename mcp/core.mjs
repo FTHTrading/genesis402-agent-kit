@@ -15,7 +15,7 @@ import { wrapFetchWithPaymentFromConfig, decodePaymentResponseHeader } from "@x4
 import { ExactEvmScheme } from "@x402/evm";
 import { privateKeyToAccount } from "viem/accounts";
 
-export const VERSION = "0.3.13";
+export const VERSION = "0.4.0";
 const ORIGIN = (process.env.GENESIS402_ORIGIN || "https://twin.unykorn.org").replace(/\/$/, "");
 const BASE = "eip155:8453";
 const BASE_USDC = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
@@ -117,6 +117,77 @@ async function preValidate(name, params) {
   } catch { return null; }
 }
 
+const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const lc = (s) => String(s ?? "").toLowerCase();
+const B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+
+function parseAtomic(v) {
+  const s = String(v ?? "");
+  return /^\d+$/.test(s) ? BigInt(s) : null;
+}
+
+function decodePaymentHeader(h) {
+  if (typeof h !== "string") return null;
+  const s = h.trim();
+  if (!s || /^Payment\s/i.test(s)) return null;
+  let text = s;
+  if (!s.startsWith("{")) {
+    if (!B64_RE.test(s) || s.length % 4 !== 0) return null;
+    text = Buffer.from(s, "base64").toString("utf8");
+    if (Buffer.from(text, "utf8").toString("base64") !== s) return null;
+  }
+  try {
+    const j = JSON.parse(text);
+    return isObj(j) ? j : null;
+  } catch {
+    return null;
+  }
+}
+
+function laneMatches(lane, accepted) {
+  if (!isObj(lane) || !isObj(accepted)) return false;
+  const laneAtomic = parseAtomic(lane.amount ?? lane.maxAmountRequired);
+  const accAtomic = parseAtomic(accepted.amount ?? accepted.maxAmountRequired);
+  if (laneAtomic === null || accAtomic === null || laneAtomic !== accAtomic) return false;
+  return (
+    lane.network === accepted.network &&
+    lc(lane.asset) === lc(accepted.asset) &&
+    lc(lane.payTo) === lc(accepted.payTo)
+  );
+}
+
+function checkSignedPayment(header, challenge) {
+  const p = decodePaymentHeader(header);
+  if (!p || !isObj(p.accepted)) return { ok: false, error: "invalid_payment_signature" };
+  const lanes = Array.isArray(challenge?.accepts) ? challenge.accepts : [];
+  const matchedLane = lanes.find((lane) => laneMatches(lane, p.accepted));
+  if (!matchedLane) return { ok: false, error: "quote_changed" };
+  const quotedAtomic = parseAtomic(matchedLane.amount ?? matchedLane.maxAmountRequired);
+  const base = isObj(p.payload) ? p.payload : p;
+  const auth = isObj(base.authorization) ? base.authorization : isObj(base.auth) ? base.auth : base;
+  if (!isObj(auth) || auth.value === undefined || auth.to === undefined) return { ok: false, error: "invalid_payment_signature" };
+  const authAtomic = parseAtomic(auth.value);
+  if (authAtomic === null || authAtomic !== quotedAtomic || lc(auth.to) !== lc(matchedLane.payTo)) {
+    return { ok: false, error: "quote_changed" };
+  }
+  const pl = isObj(p.payload) ? p.payload : null;
+  for (const c of [pl && pl.authorization, pl && pl.auth, pl, p.authorization, p.auth]) {
+    if (!isObj(c)) continue;
+    if (c.value !== undefined) {
+      const v = parseAtomic(c.value);
+      if (v === null || v !== quotedAtomic) return { ok: false, error: "quote_changed" };
+    }
+    if (c.to !== undefined && lc(c.to) !== lc(matchedLane.payTo)) return { ok: false, error: "quote_changed" };
+  }
+  return { ok: true, lane: matchedLane, atomic: quotedAtomic.toString() };
+}
+
+function hasMovementEvidence(body, settlement) {
+  if (settlement && (settlement.transaction || settlement.tx_hash || settlement.success === true)) return true;
+  if (!isObj(body)) return false;
+  return Boolean(body.owed_ticket || body.settle_ticket || body.tx_hash || body.transaction || body.already_delivered);
+}
+
 // payer: { paidFetch, maxUsd } for the local stdio server with its own key, or null.
 // paymentSignature: an x402 v2 payment the CALLER signed for this exact quote (hosted mode).
 async function callPaid(name, params, payer, paymentSignature) {
@@ -125,19 +196,51 @@ async function callPaid(name, params, payer, paymentSignature) {
   const invalid = await preValidate(name, params);
   if (invalid) return fail({ error: "invalid_input", endpoint: name, message: invalid.message, checked_by: "free /__validate - nothing was charged and no quote was requested" });
 
-  if (paymentSignature) {
-    const res = await fetch(url, { ...init, headers: { ...init.headers, "PAYMENT-SIGNATURE": paymentSignature, "X-PAYMENT": paymentSignature } });
-    const body = await res.json().catch(() => null);
-    let settlement = null; const pr = res.headers.get("payment-response") || res.headers.get("x-payment-response");
-    if (pr) { try { settlement = decodePaymentResponseHeader(pr); } catch {} }
-    return res.ok ? ok(withSeller({ mode: "PAID", paid: true, price: null, settlement, result: body }, routeSeller(name))) : fail({ status: res.status, paid: false, ...body });
+  if (paymentSignature !== undefined) {
+    if (typeof paymentSignature !== "string" || !paymentSignature.trim() || /^Payment\s/i.test(paymentSignature.trim())) {
+      return fail({
+        error: "invalid_payment_signature",
+        paid: false,
+        message: "payment_signature must be a canonical x402 v2 header (MPP credentials are refused); nothing was sent"
+      });
+    }
+    if (!decodePaymentHeader(paymentSignature)) {
+      return fail({
+        error: "invalid_payment_signature",
+        paid: false,
+        message: "payment_signature is not a valid canonical x402 v2 payment header; nothing was sent"
+      });
+    }
   }
 
-  const probe = await fetch(url, init);
+  const probe = await fetch(url, { ...init, redirect: "error" });
   const probeBody = await probe.json().catch(() => null);
   if (probe.status !== 402) return probe.ok ? ok(withSeller({ mode: "FREE", paid: false, result: probeBody }, routeSeller(name))) : fail({ status: probe.status, ...probeBody });
   const challenge = decodeChallenge(probe, probeBody);
   const quote = baseQuote(challenge);
+
+  if (paymentSignature !== undefined) {
+    const check = checkSignedPayment(paymentSignature, challenge);
+    if (!check.ok) {
+      return fail({
+        error: check.error,
+        paid: false,
+        message: check.error === "quote_changed" ? "price or payee changed; nothing was paid" : "payment_signature is invalid for this quote; nothing was paid",
+        quote
+      });
+    }
+    const res = await fetch(url, { ...init, redirect: "error", headers: { ...init.headers, "PAYMENT-SIGNATURE": paymentSignature.trim() } });
+    const body = await res.json().catch(() => null);
+    let settlement = null; const pr = res.headers.get("payment-response") || res.headers.get("x-payment-response");
+    if (pr) { try { settlement = decodePaymentResponseHeader(pr); } catch {} }
+    if (res.ok) {
+      return ok(withSeller({ mode: "PAID", paid: true, price: quote, settlement, result: body }, challenge));
+    }
+    if (hasMovementEvidence(body, settlement)) {
+      return fail({ status: res.status, paid: "unknown", message: "Your payment may already have been taken. Do not pay again.", settlement, ...(isObj(body) ? body : {}) });
+    }
+    return fail({ status: res.status, paid: false, ...(isObj(body) ? body : {}) });
+  }
 
   if (!payer) {
     return ok(withSeller({
@@ -145,7 +248,7 @@ async function callPaid(name, params, payer, paymentSignature) {
       also_accepted_networks: (challenge?.accepts || []).map((a) => a.network),
       what_you_get: challenge?.resource?.description || challenge?.resource?.what_you_get,
       payment_required_b64: probe.headers.get("payment-required") || null,
-      how_to_pay: "Sign an x402 v2 payment for this quote with your own wallet (e.g. @x402/fetch, Coinbase AgentKit/CDP wallet) and call this tool again with payment_signature=<the PAYMENT-SIGNATURE header value>. Or call " + url + " directly over HTTP with any x402 client. This server never holds your keys."
+      how_to_pay: "Sign an x402 v2 payment for this quote with your own wallet (e.g. @x402/fetch, Coinbase AgentKit/CDP wallet) and call this tool again with payment_signature=<the PAYMENT-SIGNATURE header value>. Browse all endpoints at https://twin.unykorn.org/catalog or call " + url + " directly over HTTP with any x402 client. This server never holds your keys."
     }, challenge));
   }
   if (!quote) return fail({ error: "no_base_usdc_lane" });
