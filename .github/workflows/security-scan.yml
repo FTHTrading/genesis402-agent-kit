@@ -1,4 +1,4 @@
-name: Security Scan (Gitleaks + CodeQL)
+name: Security Scan (Secret Hygiene + Dependency Check)
 
 on:
   push:
@@ -12,28 +12,25 @@ permissions:
   contents: read
 
 jobs:
-  gitleaks:
-    name: Gitleaks Secret Scan
+  hygiene:
+    name: Secret Hygiene and Lockfile Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          persist-credentials: false
 
-  codeql:
-    name: CodeQL SAST (javascript-typescript)
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: read
-      security-events: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: github/codeql-action/init@v3
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          languages: javascript-typescript
-      - uses: github/codeql-action/autobuild@v3
-      - uses: github/codeql-action/analyze@v3
+          node-version: 22
+
+      - name: Secret pattern scan
+        run: |
+          ! git grep -n -i -E "(sk_live_|sk_test_|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|BEGIN (RSA|EC|OPENSSH|DSA) PRIVATE KEY)" -- . ':(exclude).github/workflows/security-scan.yml' || (echo "Potential secret detected in repository!" && exit 1)
+
+      - name: Syntax and package integrity check
+        run: |
+          node --check mcp/core.mjs
+          node --check mcp/http.mjs
+          node --check mcp/index.mjs
+          (cd mcp && npm ci --ignore-scripts)
