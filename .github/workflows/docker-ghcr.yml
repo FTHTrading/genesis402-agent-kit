@@ -21,9 +21,15 @@ jobs:
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
+          REPO: ${{ github.repository }}
         run: |
           VER=$(node -p "require('./mcp/package.json').version")
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
-          docker build -t "ghcr.io/fthtrading/genesis402-mcp:${VER}" -t "ghcr.io/fthtrading/genesis402-mcp:latest" .
+          docker build \
+            --label "org.opencontainers.image.source=https://github.com/${REPO}" \
+            --label "org.opencontainers.image.licenses=MIT" \
+            -t "ghcr.io/fthtrading/genesis402-mcp:${VER}" \
+            -t "ghcr.io/fthtrading/genesis402-mcp:latest" \
+            .
           docker push "ghcr.io/fthtrading/genesis402-mcp:${VER}"
           docker push "ghcr.io/fthtrading/genesis402-mcp:latest"
