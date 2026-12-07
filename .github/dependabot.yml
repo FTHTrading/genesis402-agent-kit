@@ -1,16 +1,21 @@
 version: 2
+
 updates:
-  - package-ecosystem: github-actions
-    directory: /
+  - package-ecosystem: "github-actions"
+    directory: "/"
     schedule:
-      interval: weekly
-  - package-ecosystem: npm
-    directory: /mcp
+      interval: "weekly"
+    groups:
+      dependencies:
+        patterns: ["*"]
+
+  - package-ecosystem: "npm"
+    directories:
+      - "/mcp"
+      - "/quickstart"
     schedule:
-      interval: weekly
+      interval: "weekly"
     open-pull-requests-limit: 5
-  - package-ecosystem: npm
-    directory: /quickstart
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
+    groups:
+      dependencies:
+        patterns: ["*"]
