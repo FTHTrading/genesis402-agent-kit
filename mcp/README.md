@@ -16,7 +16,7 @@
 
 Genesis402: pay-per-call APIs for AI agents over x402.
 
-This is the MCP server for the [Genesis402](https://twin.unykorn.org) rail: **360 pay-per-call
+This is the MCP server for the [Genesis402](https://twin.unykorn.org) rail: **380 pay-per-call
 endpoints** covering DeFi and market data, SEC financials, wallet and token risk signals from
 public data, web and domain lookups, AI text tools, and multi-chain reads across EVM chains,
 Solana, Bitcoin, Stellar and the XRP Ledger.
