@@ -32,4 +32,4 @@ const validSig = Buffer.from(JSON.stringify({
 })).toString("base64");
 r = await c.callTool({ name: "genesis402_call", arguments: { endpoint: "dossier", params: {}, payment_signature: validSig } });
 ok(r.structuredContent.mode === "PAID" && r.structuredContent.seller.agent_id === 96494, "PAID (payment_signature) on desk route names 96494, not the rail 95721", r.structuredContent.seller);
-srv.close(); console.log(fails ? "FAILED " + fails : "ALL PASSED"); process.exit(fails ? 1 : 0);
+srv.closeAllConnections?.(); await new Promise((r)=>srv.close(r)); console.log(fails ? "FAILED " + fails : "ALL PASSED"); process.exitCode = fails ? 1 : 0;

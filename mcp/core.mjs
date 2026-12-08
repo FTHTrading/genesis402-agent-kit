@@ -15,7 +15,7 @@ import { wrapFetchWithPaymentFromConfig, decodePaymentResponseHeader } from "@x4
 import { ExactEvmScheme } from "@x402/evm";
 import { privateKeyToAccount } from "viem/accounts";
 
-export const VERSION = "0.4.0";
+export const VERSION = "0.4.1";
 const ORIGIN = (process.env.GENESIS402_ORIGIN || "https://twin.unykorn.org").replace(/\/$/, "");
 const BASE = "eip155:8453";
 const BASE_USDC = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
@@ -262,6 +262,7 @@ async function callPaid(name, params, payer, paymentSignature) {
   return res.ok ? ok(withSeller({ mode: "PAID", paid: true, price: quote, settlement, result: body }, challenge)) : fail({ status: res.status, paid: false, ...body });
 }
 
+/** Optional local EIP-3009 Base USDC payer; quote-only unless GENESIS402_LIVE=1 and GENESIS402_PAYER_KEY are set. */
 export function localPayerFromEnv() {
   const key = process.env.GENESIS402_PAYER_KEY || "";
   if (process.env.GENESIS402_LIVE !== "1" || !key) return null;
@@ -281,167 +282,8 @@ export function localPayerFromEnv() {
 // ---------------------------------------------------------------------------
 // Output schemas. Every successful call returns structuredContent matching one of these.
 // ---------------------------------------------------------------------------
-const QUOTE = z.object({
-  atomic: z.string().describe("Price in USDC atomic units (6 decimals), as a decimal string."),
-  usd: z.number().describe("Price in US dollars."),
-  payTo: z.string().describe("Address the payment settles to."),
-  network: z.string().describe("CAIP-2 network id of the lane, eip155:8453 (Base).")
-});
-const SELLER = z.object({
-  agent: z.string().optional(), name: z.string().optional(),
-  agent_id: z.number().describe("ERC-8004 agent id of the seller on Base. 95721 is the Genesis402 rail; a route sold by a desk agent names that agent."),
-  registry: z.string().describe("CAIP-10 style registry reference, eip155:8453:<IdentityRegistry address>."),
-  registry_address: z.string().describe("ERC-8004 IdentityRegistry contract address on Base."),
-  chain: z.string().describe("Chain name, base."),
-  pay_to: z.string().optional().describe("The Base address this route is paid to, as quoted in the 402."),
-  card: z.string().optional().describe("The seller's ERC-8004 registration file."),
-  specialist: z.string().optional().describe("Present when the route is sold by one of the rail's eight specialists (prices, chain-reader, defi, web, geo-records, research, ai-tools, utilities)."),
-  collector: z.number().optional().describe("ERC-8004 id of the collecting agent whose wallet receives the payment (95721). Present with specialist."),
-  receipts: z.string().optional().describe("Public feed of signed receipts for paid calls."),
-  source: z.enum(["rail", "package"]).describe("rail: named by the rail in its 402 or manifest. package: this package's default, used when the rail names none.")
-}).passthrough();
-const SELLER_FIELDS = { seller: SELLER.optional().describe("Who is paid and who issues the receipt: the seller's ERC-8004 agent id, registry and receipts feed."), receipts_url: z.string().optional().describe("Public receipts feed, where a paid call's signed receipt can be looked up.") };
-const PAID_OUTPUT = {
-  ...SELLER_FIELDS,
-  mode: z.enum(["QUOTE_ONLY", "PAID", "FREE"]).describe("QUOTE_ONLY: price quote only, nothing signed or charged. PAID: the call was paid and result holds the data. FREE: the endpoint answered without payment."),
-  paid: z.boolean().describe("true only when a payment was settled for this call."),
-  price: QUOTE.nullable().optional().describe("The Base USDC quote. Present on QUOTE_ONLY and on PAID calls made by a local payer; null when the rail offered no Base USDC lane or the caller signed the payment."),
-  resource: z.string().optional().describe("QUOTE_ONLY: the full URL of the paid resource."),
-  also_accepted_networks: z.array(z.string()).optional().describe("QUOTE_ONLY: every network the 402 challenge accepts."),
-  what_you_get: z.string().optional().describe("QUOTE_ONLY: the rail's description of what the payment buys."),
-  payment_required_b64: z.string().nullable().optional().describe("QUOTE_ONLY: the raw base64 PAYMENT-REQUIRED header, to sign with any x402 v2 client."),
-  how_to_pay: z.string().optional().describe("QUOTE_ONLY: how to sign and resend the call."),
-  settlement: z.any().optional().describe("PAID: decoded PAYMENT-RESPONSE settlement (transaction hash, network, payer), or null if the rail sent none."),
-  result: z.any().optional().describe("PAID or FREE: the endpoint's JSON result.")
-};
-const CATALOG_OUTPUT = {
-  ...SELLER_FIELDS,
-  origin: z.string().describe("Rail origin the catalog was read from."),
-  total_endpoints: z.number().int().describe("Number of endpoints in the live manifest."),
-  matched: z.number().int().describe("Number of endpoints matching the filter."),
-  payer_mode: z.string().describe("QUOTE_ONLY, HOSTED, or LIVE (cap $X) for a local self-paying server."),
-  endpoints: z.array(z.object({
-    name: z.string().describe("Endpoint name to pass to genesis402_call."),
-    path: z.string().describe("HTTP path on the rail."),
-    price_usd: z.number().nullable().describe("Price per call in USD, null if the manifest carries none."),
-    title: z.string().optional().describe("Short human title."),
-    parameters: z.any().optional().describe("Parameter schema from the manifest."),
-    specialist: z.string().optional().describe("The specialist that sells this endpoint; absent for a desk-sold or ungrouped route.")
-  })).describe("Matching endpoints, at most 400, grouped by specialist (routes without one last)."),
-  by_specialist: z.record(z.number().int()).describe("Endpoints per specialist across the whole catalog; \"none\" counts the routes with no specialist.")
-};
-const RECEIPT_OUTPUT = {
-  ...SELLER_FIELDS,
-  receipt_id: z.string().describe("The id that was looked up."),
-  receipt: z.record(z.any()).describe("The receipt exactly as published on the rail's receipts feed.")
-};
-
-const EVM_ADDR = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
-const CHAIN = z.string().max(24).optional().describe("Optional EVM chain name to focus on, e.g. ethereum or base. Omit to cover all supported chains.");
-const NAMED = [
-  ["genesis402_counterparty_report", "counterparty-report",
-    "Check one company before you deal with it. Resolves the company in the GLEIF register (name or 20-character LEI), follows its registered direct and ultimate parent, and screens every name in that group against the UN, US OFAC SDN, EU and UK sanctions lists. Returns one verdict (clear, review or stop) with every reason sourced, the registry record, the group screened, the list versions used, an Ed25519-signed receipt, a private link to a branded PDF (7 days) and a public verify page. A vague name (e.g. a bare brand) returns review and names the entity it assumed. Screening and registry signals only: not KYC, not a compliance determination, not legal advice.",
-    { query: z.string().min(3).max(200).describe("Company legal name (3 to 200 characters) or its 20-character LEI. The exact legal name or LEI gives the most precise result."),
-      type: z.enum(["individual", "entity"]).optional().describe("Optional. Used only when no registry record is found and the name is screened as given.") }],
-  ["genesis402_sanctions_name_screen", "sanctions-name-screen",
-    "Screen one person or organisation name against the UN, US OFAC SDN, EU and UK consolidated sanctions lists, including aliases and transliterations. Returns match, possible match or no match, each hit with list, list id, matched name and score, and the published date and SHA-256 of every list version used. For a company and its parents in one call use genesis402_counterparty_report; for a wallet address use genesis402_screen_sanctions. Screening signal only: not KYC, not a compliance determination, not legal advice.",
-    { name: z.string().min(3).max(200).describe("The person or organisation name to screen, 3 to 200 characters."),
-      type: z.enum(["individual", "entity", "vessel", "aircraft"]).optional().describe("Optional. Restricts matching to that kind of list entry."),
-      dob_year: z.number().int().min(1900).max(2100).optional().describe("Optional four-digit birth year, used to flag hits with an inconsistent date of birth.") }],
-  ["genesis402_company_lookup", "entity-lookup",
-    "Look up one company worldwide in the official registers: GLEIF (Legal Entity Identifiers, every country) and US SEC EDGAR. By LEI: legal name, status, jurisdiction, addresses, registration authority, renewal dates and its registered direct and ultimate parent. By name: ranked matches, live registrations first, with legal forms understood across languages and names in their own script. By SEC CIK: filer profile, tickers and latest filings. Registry data only: not KYC, not a compliance determination, not legal advice.",
-    { query: z.string().min(3).max(200).describe("Company name (3 to 200 characters), 20-character LEI, or SEC CIK.") }],
-  ["genesis402_wallet_brief", "wallet-brief",
-    "Full risk brief for one EVM wallet in a single call: sanctions-list check (OFAC SDN digital-currency entries), native balance and activity scan across 10 EVM chains, recent activity on the chosen chain and a plain-language summary. Use before sending funds to, or accepting funds from, an unknown address. For a sanctions check alone use genesis402_screen_sanctions (cheaper, any chain); for balances without risk signals use genesis402_multi_chain_scan; for a token contract use genesis402_token_brief. Returns each part with its own sources (a part that cannot be read is marked unavailable with the reason, never zeroed) and an evidence hash over all parts. Heuristic signals from public data: not KYC, not a compliance determination, not legal advice.",
-    { address: EVM_ADDR.describe("The EVM wallet address to check, 0x followed by 40 hex characters. Checksum case is optional."), chain: CHAIN }],
-  ["genesis402_token_brief", "token-brief",
-    "Pre-trade check for one ERC-20 token contract in a single call: name, symbol, decimals and supply, current USD price, top-holder concentration, source-verification status and a sanctions-list check on the contract address. Use before buying, listing or accepting an unfamiliar token. For a wallet rather than a token use genesis402_wallet_brief. Returns each part with its sources (unreadable parts are marked unavailable, never zeroed) and an evidence hash. Signals only, not investment advice.",
-    { contract: EVM_ADDR.describe("The ERC-20 token contract address, 0x followed by 40 hex characters. Must be the token contract, not a holder's wallet."),
-      chain: z.enum(["base", "ethereum", "polygon", "arbitrum", "optimism"]).optional().describe("Chain the token contract lives on. Defaults to base when omitted.") }],
-  ["genesis402_screen_sanctions", "screen-sanctions",
-    "List lookup for one address on any chain against OFAC SDN digital-currency entries, community scam-address blocklists and the Blockchain Fraud case registry. Use as a fast, cheap first gate on a counterparty address. For balances plus sanctions plus a summary on an EVM address use genesis402_wallet_brief. Returns whether any list matched, and for every list consulted its dataset name, fetch URL and entry count, plus an evidence hash. A hit means the address appears on a published list; absence from every list is not a clearance. Not a compliance decision, not a finding about any person, not legal advice.",
-    { address: z.string().min(4).max(120).describe("The crypto address to screen, on any chain, exactly as written on that chain (4 to 120 characters, no spaces).") }],
-  ["genesis402_multi_chain_scan", "evm-multi-chain-scan",
-    "Sweeps one address across 10 EVM chains at once and reports where it is actually active. Use to find which networks an address uses before drilling into one chain. No risk scoring or sanctions check: for that use genesis402_wallet_brief. Returns, per chain, the native balance, the number of transactions sent and whether contract bytecode is deployed; chains whose RPC did not answer are listed separately, never counted as inactive. Activity is inferred from nonce, balance and code, so an address that only ever received tokens can show a zero nonce; check its balance field. Public on-chain data with sources and an evidence hash.",
-    { address: EVM_ADDR.describe("The EVM address to scan, 0x followed by 40 hex characters. Checksum case is optional.") }],
-  ["genesis402_defi_yields", "defi-yields",
-    "Ranked DeFi yield pools from DefiLlama (15,000+ pools), filterable by chain, protocol, token, stablecoin-only and minimum TVL. Use to answer 'where is the best yield for X'. For other DeFi or market data search genesis402_catalog and call the endpoint through genesis402_call. All filters are optional and combine with AND; with none set it returns the top pools above $1M TVL. Returns up to limit pools, each with protocol, chain, symbol, TVL, base APY vs reward APY, 30-day mean APY, impermanent-loss risk, exposure and DefiLlama's outlook class. APYs are variable and backward-looking; not investment advice.",
-    { chain: z.string().max(40).optional().describe("Filter to one chain by name, e.g. Ethereum, Base, Arbitrum. Omit for all chains."),
-      token: z.string().max(20).optional().describe("Token symbol that must be in the pool, e.g. USDC, ETH, WBTC."),
-      project: z.string().max(60).optional().describe("Filter to one protocol by its DefiLlama slug, e.g. aave-v3. Omit for all protocols."),
-      stablecoin_only: z.boolean().optional().describe("true = only stablecoin pools. Omit or false for all pools."),
-      min_tvl_usd: z.number().optional().describe("Minimum pool TVL in US dollars as a plain number. Defaults to 1000000 ($1M) when omitted."),
-      sort: z.enum(["apy", "tvl"]).optional().describe("Sort order: 'apy' (highest yield first) or 'tvl' (largest pool first)."),
-      limit: z.number().int().min(1).max(100).optional().describe("How many pools to return, 1 to 100.") }],
-  ["genesis402_market_snapshot", "market-snapshot",
-    "USD price with 24-hour and 7-day change for the major crypto assets in a single call, or for up to 25 coins you name. Use when you need more than one price at once: one payment instead of one per coin. For a single coin, or for a token by contract address, search genesis402_catalog and call the endpoint through genesis402_call. Returns one row per coin with price, both changes, timestamp and pricing confidence, plus how many coins rose and fell over 24 hours. Coins with no live price are marked unavailable, never priced at zero. Third-party market data from DefiLlama, as published: not investment advice and no recommendation.",
-    { coins: z.array(z.string().min(1).max(60)).max(25).optional().describe("Up to 25 coins as CoinGecko ids (bitcoin, ethereum, solana) or major-coin tickers (BTC, ETH, SOL). Omit for the twelve major coins.") }],
-  ["genesis402_sec_financials", "sec-financials",
-    "As-reported fundamentals for one SEC filer from XBRL company facts. Use for quick fundamentals without a data vendor. For other SEC data search genesis402_catalog for \"sec\" and use genesis402_call. Give ticker or cik; one is required. Returns the latest annual and latest quarterly values for revenue, net income, operating income, total assets, liabilities, equity, cash, operating cash flow and diluted EPS, each with period end and filing date. Missing tags are marked unavailable, never estimated. Not investment advice.",
-    { ticker: z.string().max(60).optional().describe("Stock ticker, e.g. COIN or AAPL. Provide this or cik."),
-      cik: z.string().max(10).optional().describe("SEC Central Index Key, digits only, up to 10, e.g. 320193. Provide this or ticker.") }],
-  ["genesis402_email_check", "email-domain-check",
-    "Deliverability and trust check for an email address or domain. Use to vet a signup email or an inbound sender. For the domain's registration age and registrar use genesis402_whois. Returns whether it can receive mail (MX), the hosting provider, SPF and DMARC records and policy, a disposable-domain flag and a 0-5 trust score. DNS-only: no SMTP probe, no email sent, the mailbox is never contacted.",
-    { email_or_domain: z.string().max(320).describe("A full email address (user@domain.com) or a bare domain (domain.com), without scheme or path.") }],
-  ["genesis402_whois", "whois-domain",
-    "Registry data for one domain via RDAP. Young domains are a common phishing and fraud signal. Use to vet a website or counterparty domain. For mail setup (MX, SPF, DMARC) use genesis402_email_check; for page content use genesis402_web_extract. Returns registrar, registration and expiry dates, domain age in days, days to expiry, status codes, nameservers and DNSSEC state.",
-    { domain: z.string().max(260).describe("The domain to look up, e.g. example.com. No scheme (https://), path or port.") }],
-  ["genesis402_extract_json", "text-extract-json",
-    "Pull the fields you define out of unstructured text as JSON. Anything the text does not state comes back null, never invented. Use to turn emails, invoices, contracts or listings into structured data. To get a web page's text first use genesis402_web_extract. The field descriptions steer the extraction, so include units and formats (e.g. \"ISO date\", \"number in USD\"). Returns one JSON object with exactly your keys, each holding the extracted value or null.",
-    { text: z.string().max(16000).describe("The source text to read, up to 16,000 characters. Trim longer input first."),
-      fields: z.record(z.string()).describe("Up to 30 fields: an object mapping each output key to a short description of what it should hold, including unit or format, e.g. { \"invoice_total\": \"total amount due in USD, number\", \"due_date\": \"ISO date\" }.") }],
-  ["genesis402_web_extract", "web-extract",
-    "Server-side fetch of one public web page, returned as clean readable text. Use when you need a page's actual content. To pull specific fields out of the result use genesis402_extract_json; for domain registration facts use genesis402_whois. Returns the title, meta description, readable text with markdown-style headings (capped at max_chars), up to 40 headings, up to 50 absolute links, the final URL after redirects and a SHA-256 of the fetched bytes. No JavaScript is executed, so client-rendered pages may come back thin. Private or internal addresses are refused, and pages behind a login or paywall are not accessible.",
-    { url: z.string().url().describe("Full URL of one public page, starting with http:// or https://."),
-      max_chars: z.number().int().min(500).max(60000).optional().describe("Maximum characters of page text to return, 500 to 60,000. Defaults to 20,000. Text past the cap is cut off."),
-      include_links: z.boolean().optional().describe("Include the page's links in the result. Defaults to true; set false for text only.") }],
-  ["genesis402_prove", "prove",
-    "Issue one Ed25519-signed, hash-chained receipt recording that a SHA-256 digest existed at the time of payment. Use as a cheap timestamped proof that you held a document or statement. To look the receipt up later use genesis402_receipt (free). Send text (hashed by the rail, labelled OBSERVED) or a sha256 you computed yourself (labelled ATTESTED; keeps the content private), not both. Returns the receipt bound to your payment transaction, with its truth labels and limitations. It verifies offline with the open verifier at github.com/FTHTrading/402-truth. The rail stores the receipt, never your bytes. Not externally anchored on a public blockchain yet.",
-    { sha256: z.string().regex(/^[0-9a-f]{64}$/).optional().describe("Lowercase hex SHA-256 digest (64 characters) of the content to prove. Provide this or text, not both."),
-      text: z.string().max(16384).optional().describe("Raw UTF-8 text to hash and prove, up to 16 KiB (16,384 characters). Provide this or sha256, not both."),
-      claim: z.string().max(512).optional().describe("Optional short statement bound into the signed receipt, up to 512 characters, e.g. 'Draft v2 of the purchase agreement'.") }],
-  ["genesis402_summarize", "text-summarize",
-    "Summarize long text you already have (a report, transcript, filing, thread) as a paragraph, bullet list or one-line TL;DR, within a word limit, on UnyKorn's own GPU. Use when the text is in hand; to summarize a live web page by URL instead, call the summarize-url endpoint through genesis402_call. To answer one specific question from the text use genesis402_answer_from_text. Returns the summary in the requested style as JSON. Works only from the supplied text.",
-    { text: z.string().min(1).max(24000).describe("The text to summarize, up to 24,000 characters. Trim longer input first."),
-      style: z.enum(["paragraph", "bullets", "tldr"]).optional().describe("Output shape: 'paragraph' (default), 'bullets' for a bullet list, or 'tldr' for one or two sentences."),
-      max_words: z.number().int().min(20).max(400).optional().describe("Upper bound on summary length in words, 20 to 400. Defaults to 120.") }],
-  ["genesis402_answer_from_text", "text-qa",
-    "Answer one question strictly from a document you supply, and return the verbatim quote that supports the answer. Use for contract, policy, filing or email questions where the answer must be traceable to the source. For an overview rather than one answer use genesis402_summarize; to pull many named fields at once use genesis402_extract_json. Returns the answer and a supporting quote that the rail verifies appears in the text.",
-    { text: z.string().min(1).max(24000).describe("The source document to answer from, up to 24,000 characters."),
-      question: z.string().min(3).max(500).describe("One question about the text, up to 500 characters, e.g. 'What is the termination notice period?'.") }],
-  ["genesis402_translate", "text-translate",
-    "Translate text into any major language while preserving names, numbers and formatting. Use for customer messages, documents or UI strings. To only identify a text's language call the language-detect endpoint through genesis402_call. Returns the translation as JSON.",
-    { text: z.string().min(1).max(8000).describe("The text to translate, up to 8,000 characters."),
-      to: z.string().min(2).max(40).describe("Target language as a name or ISO 639-1 code, e.g. 'Spanish' or 'es'."),
-      from: z.string().min(2).max(40).optional().describe("Source language as a name or ISO code. Omit to auto-detect.") }],
-  ["genesis402_paper_search", "openalex-search",
-    "Search scholarly literature in OpenAlex and get works with citation counts and open-access links. Use to find research, prior art or the most-cited work on a topic. For preprints by recency search arXiv (arxiv-search) and for one known DOI use crossref-doi, both through genesis402_call. Returns up to limit works, ranked by relevance or by citations.",
-    { q: z.string().min(2).max(300).describe("Search terms, e.g. 'zero-knowledge proof rollups' or an exact paper title."),
-      from_year: z.number().int().min(1900).max(2100).optional().describe("Only works published in or after this year, e.g. 2020. Omit for all years."),
-      sort: z.enum(["relevance", "cited"]).optional().describe("'relevance' (default) or 'cited' for most-cited first."),
-      limit: z.number().int().min(1).max(50).optional().describe("How many works to return, 1 to 50. Defaults to 10.") }]
-];
-const TITLES = {
-  genesis402_wallet_brief: "Wallet risk brief", genesis402_token_brief: "Token pre-trade brief",
-  genesis402_screen_sanctions: "Screen address against sanctions lists", genesis402_multi_chain_scan: "Scan address across 10 EVM chains",
-  genesis402_defi_yields: "Find DeFi yields", genesis402_market_snapshot: "Market snapshot: major coin prices with 24h and 7d change", genesis402_sec_financials: "Get SEC company financials",
-  genesis402_email_check: "Check email or domain deliverability", genesis402_whois: "Look up domain registration (RDAP)",
-  genesis402_extract_json: "Extract JSON fields from text", genesis402_web_extract: "Extract text from a web page",
-  genesis402_prove: "Issue a signed proof receipt",
-  genesis402_counterparty_report: "Counterparty report: company, parents, sanctions verdict", genesis402_sanctions_name_screen: "Screen a name against UN, OFAC, EU, UK sanctions", genesis402_company_lookup: "Look up a company (GLEIF, SEC)",
-  genesis402_summarize: "Summarize text", genesis402_answer_from_text: "Answer a question from a document",
-  genesis402_translate: "Translate text", genesis402_paper_search: "Search scholarly papers"
-};
-const PAY_FLOW = "Payment: call once without payment_signature to get the exact price quote (nothing is charged or signed), then call again with the signed payment to receive the result and settlement details.";
-const PAY_ARG = { payment_signature: z.string().max(8000).optional().describe("Optional. An x402 v2 payment you signed for this call's quote (the PAYMENT-SIGNATURE header value). Omit to get the price quote first; nothing is charged without it.") };
-
-const INSTRUCTIONS = [
-  "Genesis402 by UnyKorn: pay-per-call data and tool endpoints for agents, settled per call in USDC on Base over x402. Each endpoint has its own price, quoted before you pay; the current number of paid routes is at https://twin.unykorn.org/status. No accounts or API keys.",
-  "Pick a tool: use a dedicated genesis402_* tool when one fits (counterparty checks on a company and its parents, sanctions screening of names or addresses, company lookup, multi-chain balances, DeFi yields, SEC financials, email and domain checks, web page text, JSON extraction, summaries, answers from a document, translation, scholarly paper search, signed proofs). For anything else, search genesis402_catalog (free) by keyword, then call the endpoint by name with genesis402_call.",
-  "Payment: genesis402_catalog and genesis402_receipt are free. Every other tool, called without payment_signature, returns the exact price quote and charges nothing. Show the price to the user before paying. To pay, sign an x402 v2 payment for that quote with the user's own wallet and call the same tool again with payment_signature. A local server started with GENESIS402_LIVE=1 pays by itself, up to GENESIS402_MAX_USD per call.",
-  "Seller identity: calls are sold by the Genesis402 rail, ERC-8004 agent 95721 on Base (IdentityRegistry 0x8004A169FB4a3325136EB29fA0ceB6D2e539a432, card https://twin.unykorn.org/.well-known/agent-registration.json). Every tool result carries a `seller` block (agent id, registry, pay_to) and a `receipts_url` (https://twin.unykorn.org/receipts) where the signed receipt of a paid call is listed; a route sold by a desk agent names that agent instead. The routes paid to the rail's treasury are each sold by one of eight specialists (prices, chain-reader, defi, web, geo-records, research, ai-tools, utilities): their seller block names the specialist, and `collector` 95721 is the agent whose wallet receives the payment. genesis402_catalog groups endpoints by specialist.",
-  "Parameters are validated for free before any quote, so fix invalid_input errors before asking for payment. Risk and sanctions outputs are heuristic signals from public data, not KYC, compliance determinations, legal or investment advice; say so when you relay them."
-].join("\n\n");
+import { PAID_OUTPUT, CATALOG_OUTPUT, RECEIPT_OUTPUT, PAY_FLOW, PAY_ARG, INSTRUCTIONS } from "./lib/schemas.mjs";
+import { NAMED, TITLES } from "./lib/named-tools.mjs";
 
 export async function createServer({ payer = null, hosted = false } = {}) {
   await loadCatalog();

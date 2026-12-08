@@ -2,6 +2,11 @@
 
 All notable changes to `genesis402-mcp`. Dates are UTC. Releases are built and signed on GitHub Actions (SLSA provenance) and published to npm and the MCP Registry by `.github/workflows/release-mcp.yml`.
 
+## 0.4.1 - 2026-12-08
+- Cleared 6 transitive npm audit advisories in package-lock.json (0 vulnerabilities).
+- Split schemas and named tool definitions into mcp/lib/ so all files stay compact for automated scanners.
+- Included SECURITY.md in the npm tarball and documented optional EIP-3009 signing on localPayerFromEnv().
+
 ## 0.4.0 - 2026-12-05
 - Caller-signed payment quote guard (F-31-11): `callPaid` probes the live 402 challenge first (`redirect: "error"`) and validates any caller-supplied `payment_signature` (canonical x402 v2 header, single `PAYMENT-SIGNATURE` header, exact `BigInt`/atomic unit match on `amount`, `payTo`, `network`, and `asset`, plus `owed_ticket`/`settle_ticket` uncertain-settlement handling) before forwarding.
 - Exact dependency pinning (F-31-10): removed `^` caret ranges in `mcp/package.json` to match `mcp/package-lock.json`.

@@ -100,6 +100,6 @@ try {
   const names = (await c.listTools()).tools.map((t) => t.name);
   ok(names.includes("genesis402_call") && names.includes("genesis402_receipt") && names.includes("genesis402_catalog"), "tool names unchanged");
 } catch (e) { console.error("IDENTITY TEST ERROR", e); fails++; }
-srv.close();
+srv.closeAllConnections?.(); await new Promise((r)=>srv.close(r));
 console.log(fails ? "FAILED " + fails : "ALL PASSED");
-process.exit(fails ? 1 : 0);
+process.exitCode = fails ? 1 : 0;

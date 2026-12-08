@@ -55,7 +55,8 @@ async function client() {
 const call = async (c, name, args) => { const r = await c.callTool({ name, arguments: args }); return { r, j: r.structuredContent || null }; };
 
 try {
-  ok(VERSION === "0.4.0", "version is 0.4.0", VERSION);
+  const pkgVer = JSON.parse(fs.readFileSync("./package.json", "utf8")).version;
+  ok(VERSION === pkgVer, `version matches package.json (${pkgVer})`, VERSION);
   let c = await client();
   // quote: the 402's specialist block passes through unchanged
   let { r, j } = await call(c, "genesis402_call", { endpoint: "price-bitcoin", params: {} });
@@ -104,9 +105,9 @@ try {
   ok(/## How this rail uses ERC-8004/.test(readme) && /collector/i.test(readme) && /specialist/i.test(readme) && /validation/i.test(readme) && /receipt/i.test(readme), "README has the section 'How this rail uses ERC-8004' (collector, specialists, validation, receipts)");
   ok(!/zero-know|insur|guarante|licen[cs]ed|custod|bitgo|fireblocks|falconx/i.test(readme.split("## How this rail uses ERC-8004")[1] || "x-forbidden"), "that section carries no forbidden wording");
   const pkg = JSON.parse(fs.readFileSync("./package.json", "utf8")); const sj = JSON.parse(fs.readFileSync("./server.json", "utf8"));
-  ok(pkg.version === "0.4.0" && sj.version === "0.4.0" && sj.packages.every((p) => p.version === "0.4.0") && /0\.4\.0/.test(fs.readFileSync("./CHANGELOG.md", "utf8").split("\n").slice(0, 8).join("\n")), "package.json, server.json and CHANGELOG carry 0.4.0");
+  ok(pkg.version === VERSION && sj.version === VERSION && sj.packages.every((p) => p.version === VERSION) && fs.readFileSync("./CHANGELOG.md", "utf8").split("\n").slice(0, 8).join("\n").includes(VERSION), `package.json, server.json and CHANGELOG carry ${VERSION}`);
   ok(/specialists-test\.mjs/.test(pkg.scripts.test), "npm test runs this test");
 } catch (e) { console.error("SPECIALISTS TEST ERROR", e); fails++; }
-srv.close();
+srv.closeAllConnections?.(); await new Promise((r)=>srv.close(r));
 console.log(fails ? "FAILED " + fails : "ALL PASSED");
-process.exit(fails ? 1 : 0);
+process.exitCode = fails ? 1 : 0;
