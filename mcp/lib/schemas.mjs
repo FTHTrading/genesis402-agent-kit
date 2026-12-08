@@ -23,16 +23,26 @@ export const SELLER = z.object({
 export const SELLER_FIELDS = { seller: SELLER.optional().describe("Who is paid and who issues the receipt: the seller's ERC-8004 agent id, registry and receipts feed."), receipts_url: z.string().optional().describe("Public receipts feed, where a paid call's signed receipt can be looked up.") };
 export const PAID_OUTPUT = {
   ...SELLER_FIELDS,
-  mode: z.enum(["QUOTE_ONLY", "PAID", "FREE"]).describe("QUOTE_ONLY: price quote only, nothing signed or charged. PAID: the call was paid and result holds the data. FREE: the endpoint answered without payment."),
-  paid: z.boolean().describe("true only when a payment was settled for this call."),
+  mode: z.enum(["PAYMENT_REQUIRED", "QUOTE_ONLY", "PAID", "PAID_UNCONFIRMED", "PAYMENT_UNCONFIRMED", "FREE", "SAMPLE"]).describe("PAYMENT_REQUIRED: an x402 quote, nothing signed or charged. PAYMENT_UNCONFIRMED: payment may have been taken; do not pay again. PAID: settled. FREE: answered without payment. SAMPLE: the rail's free first call."),
+  paid: z.union([z.boolean(), z.literal("unknown")]).describe("true only when settlement was confirmed; unknown means payment may have been taken."),
+  payment_status: z.enum(["settled", "may_have_settled", "not_charged", "may_have_been_drawn"]).optional(),
   price: QUOTE.nullable().optional().describe("The Base USDC quote. Present on QUOTE_ONLY and on PAID calls made by a local payer; null when the rail offered no Base USDC lane or the caller signed the payment."),
-  resource: z.string().optional().describe("QUOTE_ONLY: the full URL of the paid resource."),
+  resource: z.union([z.string(), z.object({ url: z.string(), description: z.string().optional(), mimeType: z.string().optional() }).passthrough()]).optional().describe("The paid resource URL or x402 ResourceInfo."),
   also_accepted_networks: z.array(z.string()).optional().describe("QUOTE_ONLY: every network the 402 challenge accepts."),
   what_you_get: z.string().optional().describe("QUOTE_ONLY: the rail's description of what the payment buys."),
   payment_required_b64: z.string().nullable().optional().describe("QUOTE_ONLY: the raw base64 PAYMENT-REQUIRED header, to sign with any x402 v2 client."),
   how_to_pay: z.string().optional().describe("QUOTE_ONLY: how to sign and resend the call."),
   settlement: z.any().optional().describe("PAID: decoded PAYMENT-RESPONSE settlement (transaction hash, network, payer), or null if the rail sent none."),
-  result: z.any().optional().describe("PAID or FREE: the endpoint's JSON result.")
+  result: z.any().optional().describe("PAID, SAMPLE or FREE: the endpoint's JSON result."),
+  x402Version: z.number().int().optional(),
+  error: z.string().optional(),
+  accepts: z.array(z.record(z.any())).optional(),
+  credit: z.object({ status: z.enum(["rejected", "insufficient", "unavailable"]), top_up: z.array(z.string()), balance_url: z.string(), credit_id: z.string().optional(), balance_usd: z.string().optional(), rail_message: z.string().optional() }).optional(),
+  paid_with: z.literal("credit").optional(),
+  credits: z.object({ credit_id: z.string().optional(), debit_id: z.string().optional(), balance_usd: z.string().optional(), balance_restored: z.boolean().optional() }).optional(),
+  recovery: z.object({ resource: z.string().optional(), balance_url: z.string().optional(), how_to_recover: z.string() }).optional(),
+  sample: z.literal(true).optional(),
+  charged_usd: z.literal(0).optional()
 };
 export const CATALOG_OUTPUT = {
   ...SELLER_FIELDS,
@@ -56,13 +66,22 @@ export const RECEIPT_OUTPUT = {
   receipt: z.record(z.any()).describe("The receipt exactly as published on the rail's receipts feed.")
 };
 
-export const PAY_FLOW = "Payment: call once without payment_signature to get the exact price quote (nothing is charged or signed), then call again with the signed payment to receive the result and settlement details.";
+export const PAY_FLOW = "Payment: call without payment to get the exact price quote (nothing is charged or signed), then call again with a signed x402 v2 PaymentPayload in _meta[\"x402/payment\"] or payment_signature.";
 export const PAY_ARG = { payment_signature: z.string().max(8000).optional().describe("Optional. An x402 v2 payment you signed for this call's quote (the PAYMENT-SIGNATURE header value). Omit to get the price quote first; nothing is charged without it.") };
+
+export const VERDICT_INPUT = {
+  subject: z.object({
+    type: z.enum(["address", "contract", "agent", "domain", "tx"]).describe("What the value is: address, contract, agent, domain or tx."),
+    value: z.string().min(1).max(256).describe("The address, contract, agent, domain or transaction identifier to screen."),
+    chain: z.enum(["base", "ethereum", "polygon", "arbitrum", "optimism", "bitcoin", "xrpl", "solana", "stellar"]).optional().describe("Chain the subject lives on. Defaults to Base when omitted; not used for a domain.")
+  }).describe("The one subject to screen.")
+};
 
 export const INSTRUCTIONS = [
   "Genesis402 by UnyKorn: pay-per-call data and tool endpoints for agents, settled per call in USDC on Base over x402. Each endpoint has its own price, quoted before you pay; the current number of paid routes is at https://twin.unykorn.org/status. No accounts or API keys.",
   "Pick a tool: use a dedicated genesis402_* tool when one fits (counterparty checks on a company and its parents, sanctions screening of names or addresses, company lookup, multi-chain balances, DeFi yields, SEC financials, email and domain checks, web page text, JSON extraction, summaries, answers from a document, translation, scholarly paper search, signed proofs). For anything else, search genesis402_catalog (free) by keyword, then call the endpoint by name with genesis402_call.",
-  "Payment: genesis402_catalog and genesis402_receipt are free. Every other tool, called without payment_signature, returns the exact price quote and charges nothing. Show the price to the user before paying. To pay, sign an x402 v2 payment for that quote with the user's own wallet and call the same tool again with payment_signature. A local server started with GENESIS402_LIVE=1 pays by itself, up to GENESIS402_MAX_USD per call.",
+  "Payment: genesis402_catalog and genesis402_receipt are free. Every paid tool returns the exact price before payment. Show the price to the user before paying. To pay, sign an x402 v2 payment for that quote with the user's own wallet and call the same tool again with _meta[\"x402/payment\"] or payment_signature. A local server started with GENESIS402_LIVE=1 pays by itself, up to GENESIS402_MAX_USD per call.",
+  "Prepaid credit: a local server can use GENESIS402_CREDIT_TOKEN with GENESIS402_LIVE=1. The token is sent only to the rail, never returned or logged; each call is checked against GENESIS402_MAX_USD before the credit request.",
   "Seller identity: calls are sold by the Genesis402 rail, ERC-8004 agent 95721 on Base (IdentityRegistry 0x8004A169FB4a3325136EB29fA0ceB6D2e539a432, card https://twin.unykorn.org/.well-known/agent-registration.json). Every tool result carries a `seller` block (agent id, registry, pay_to) and a `receipts_url` (https://twin.unykorn.org/receipts) where the signed receipt of a paid call is listed; a route sold by a desk agent names that agent instead. The routes paid to the rail's treasury are each sold by one of eight specialists (prices, chain-reader, defi, web, geo-records, research, ai-tools, utilities): their seller block names the specialist, and `collector` 95721 is the agent whose wallet receives the payment. genesis402_catalog groups endpoints by specialist.",
   "Parameters are validated for free before any quote, so fix invalid_input errors before asking for payment. Risk and sanctions outputs are heuristic signals from public data, not KYC, compliance determinations, legal or investment advice; say so when you relay them."
 ].join("\n\n");

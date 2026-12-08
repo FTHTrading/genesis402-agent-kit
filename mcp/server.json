@@ -9,12 +9,12 @@
     "subfolder": "mcp"
   },
   "websiteUrl": "https://twin.unykorn.org/catalog",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "genesis402-mcp",
-      "version": "0.4.1",
+      "version": "0.5.0",
       "transport": {
         "type": "stdio"
       },
@@ -36,11 +36,27 @@
           "isSecret": true
         },
         {
+          "name": "GENESIS402_CREDIT_TOKEN",
+          "description": "Prepaid Genesis402 credit token used only when GENESIS402_LIVE=1. Sent only to the rail and never returned or logged.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
           "name": "GENESIS402_MAX_USD",
           "description": "Refuse any quote above this many USD (default 0.25).",
           "isRequired": false,
           "default": "0.25",
           "format": "number"
+        },
+        {
+          "name": "GENESIS402_QUOTE_STYLE",
+          "description": "Set to legacy to restore the older successful QUOTE_ONLY result instead of an x402 PaymentRequired error.",
+          "isRequired": false,
+          "default": "x402",
+          "choices": [
+            "x402",
+            "legacy"
+          ]
         }
       ]
     }

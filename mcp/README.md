@@ -25,13 +25,20 @@ Solana, Bitcoin, Stellar and the XRP Ledger. The number of paid routes changes: 
 Pay only for the call you make: no account, no subscription, no API key.
 Prices from $0.001 per call, shown before you pay. This package pays in USDC on Base via x402 v2.
 
-## Quote-only by default
+## Payment is opt-in
 
-Quote-only by default: nothing is signed or paid until you turn paying on and set a price cap.
+Without a payment or local payer, paid tools return the x402 v2 `PaymentRequired` response
+(`isError: true`) with the exact quote. Nothing is signed or charged. Local auto-payment is
+disabled by default.
 
-Out of the box every paid tool returns the price quote and stops. To enable payment you must
-set *both* `GENESIS402_LIVE=1` and `GENESIS402_PAYER_KEY`. Even then, any quote above
-`GENESIS402_MAX_USD` (default `$0.25`) is refused rather than paid.
+To enable local auto-payment, set `GENESIS402_LIVE=1` and either `GENESIS402_PAYER_KEY` or
+`GENESIS402_CREDIT_TOKEN`. Any quote above `GENESIS402_MAX_USD` (default `$0.25`) is refused
+rather than paid.
+
+An MCP client can also pay with its own wallet: send its signed `PaymentPayload` in
+`_meta["x402/payment"]`; settlement is returned in `_meta["x402/payment-response"]`.
+For clients that cannot set MCP metadata, the `payment_signature` argument remains supported.
+Set `GENESIS402_QUOTE_STYLE=legacy` to restore the older successful `QUOTE_ONLY` quote result.
 
 The rail sets the price. This client never does; it only decides whether to accept it.
 
@@ -54,9 +61,10 @@ Connect any MCP client that supports streamable HTTP to **https://twin.unykorn.o
 exposes the same 22 tools over every endpoint in the catalog.
 
 - Hosted MCP endpoint at https://twin.unykorn.org/mcp: it holds no keys. A paid tool returns the
-  exact x402 quote.
+  exact x402 quote and accepts a caller-signed x402 payment.
 - To pay, sign an x402 v2 payment for that quote with your own wallet (for example `@x402/fetch`
-  or a CDP/AgentKit wallet) and call the tool again with `payment_signature`.
+  or a CDP/AgentKit wallet) and call the tool again with `_meta["x402/payment"]` or
+  `payment_signature`.
 - Health check: https://twin.unykorn.org/mcp/health
 
 ## Install (local, stdio)
@@ -95,8 +103,10 @@ To let it pay:
 ```
 
 Use a dedicated key holding a few dollars of USDC on Base, never your main wallet.
+To spend prepaid rail credit instead, use `GENESIS402_CREDIT_TOKEN` in place of
+`GENESIS402_PAYER_KEY`; the token is sent only to the rail and is never logged or returned.
 
-## Tools (14)
+## Tools
 
 Each paid tool's description carries its live price, read from the rail's
 `/.well-known/x402` manifest at startup, so a price change on the rail never leaves this
@@ -123,13 +133,14 @@ client advertising a stale number.
 | `genesis402_answer_from_text` | paid | One answer from your document plus a supporting quote the rail verifies is in the text. |
 | `genesis402_translate` | paid | Translation into any major language; names, numbers and formatting preserved. |
 | `genesis402_paper_search` | paid | OpenAlex scholarly search, by relevance or most-cited, with open-access links. |
+| `genesis402_verdict` | paid | Independent verdict signal for one address, contract, agent, domain or transaction, with score, named reasons and sources. |
 
 ## How a paid call works
 
 1. **Free validation.** Parameters go to the rail's free `/__validate` first. Bad input is
    refused before a quote is even requested.
-2. **Free quote.** An unpaid request returns the 402 challenge with the price.
-3. **Payment**, only in live mode, only under your cap, through the standard x402 v2 client.
+2. **Free quote.** An unpaid request returns an x402 `PaymentRequired` result with exact payment lanes.
+3. **Payment**, only after a caller-signed payment or local payer/credit is configured.
 4. **Result and receipt.** A signed receipt for every paid call, listed on the rail's public
    [receipts feed](https://twin.unykorn.org/receipts).
 
@@ -150,8 +161,10 @@ One payment buys exactly one execution; re-presenting it returns 409.
 |---|---|---|
 | `GENESIS402_ORIGIN` | `https://twin.unykorn.org` | Rail origin. |
 | `GENESIS402_LIVE` | unset | `1` enables payment. Anything else is quote-only. |
-| `GENESIS402_PAYER_KEY` | unset | Private key that funds calls. Required for live mode. |
-| `GENESIS402_MAX_USD` | `0.25` | Hard cap per call, checked against the quote and again when signing. Quotes above it are refused; a zero, negative or non-numeric value keeps the server quote-only. |
+| `GENESIS402_PAYER_KEY` | unset | Private key that funds calls. Used when live mode has no credit token. |
+| `GENESIS402_CREDIT_TOKEN` | unset | Optional prepaid credit token, used only with `GENESIS402_LIVE=1`; sent only to the rail and never returned or logged. |
+| `GENESIS402_MAX_USD` | `0.25` | Per-call limit. Payer quotes are also enforced by the x402 signer; credit calls are checked against the quoted price before sending the token. A rail repricing between quote and debit can exceed the cap; the client cannot prevent that race. A zero, negative or non-numeric value keeps the server quote-only. |
+| `GENESIS402_QUOTE_STYLE` | `x402` | Set to `legacy` to return the pre-0.5.0 `QUOTE_ONLY` success result instead of a standard x402 `PaymentRequired` error. |
 
 ## Community
 

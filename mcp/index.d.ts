@@ -21,17 +21,35 @@ export interface Payer {
   maxUsd: number;
 }
 
+/** A prepaid rail credit token. The token is sent only to the configured rail. */
+export interface Credit {
+  token: string;
+  maxUsd: number;
+}
+
 /**
  * Build a payer from the environment, or `null` (quote-only) unless BOTH
  * GENESIS402_LIVE=1 and GENESIS402_PAYER_KEY are set. Cap: GENESIS402_MAX_USD (default 0.25).
  */
 export declare function localPayerFromEnv(): Payer | null;
 
+/**
+ * Build a prepaid credit configuration, or `null` unless GENESIS402_LIVE=1 and
+ * GENESIS402_CREDIT_TOKEN is a well-formed rail credit token. The cap is GENESIS402_MAX_USD (default 0.25).
+ */
+export declare function creditFromEnv(): Credit | null;
+
 export interface CreateServerOptions {
-  /** Payer to settle calls with; `null` keeps every paid tool quote-only. */
+  /** Local payer to settle calls with; `null` disables local signing. */
   payer?: Payer | null;
-  /** Hosted mode (keyless): paid tools return the x402 quote and accept a client-supplied payment_signature. */
+  /** Hosted mode (keyless): paid tools accept caller-signed x402 payments. */
   hosted?: boolean;
+  /** Optional prepaid rail credit for local use. Ignored unless explicitly supplied. */
+  creditToken?: string | null;
+  /** Per-call quoted-price cap for credit payments. Defaults to GENESIS402_MAX_USD or 0.25. */
+  creditMaxUsd?: number;
+  /** x402 PaymentRequired by default; `legacy` restores the QUOTE_ONLY success response. */
+  quoteStyle?: "x402" | "legacy";
 }
 
 /** Create the Genesis402 MCP server with all tools registered. Connect it to any MCP transport. */

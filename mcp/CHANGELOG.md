@@ -2,6 +2,12 @@
 
 All notable changes to `genesis402-mcp`. Dates are UTC. Releases are built and signed on GitHub Actions (SLSA provenance) and published to npm and the MCP Registry by `.github/workflows/release-mcp.yml`.
 
+## 0.5.0 - 2026-12-08
+- Add x402 MCP transport support: caller-signed `PaymentPayload` values in `_meta["x402/payment"]` are matched against the live exact-lane quote before forwarding; settlement is returned in `_meta["x402/payment-response"]`.
+- Add an opt-in prepaid credit path via `GENESIS402_CREDIT_TOKEN` for local live mode. Tokens are sent only to the rail and never logged or returned.
+- Add `genesis402_verdict` for the rail's `/v1/verdict` endpoint, with explicit `not_available_yet` handling while the route is not deployed.
+- Keep runtime dependencies pinned to the current patched versions and expose the credit configuration in package metadata and type declarations.
+
 ## 0.4.1 - 2026-12-08
 - Cleared 6 transitive npm audit advisories in package-lock.json (0 vulnerabilities).
 - Split schemas and named tool definitions into mcp/lib/ so all files stay compact for automated scanners.

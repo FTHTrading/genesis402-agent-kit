@@ -60,7 +60,7 @@ try {
   let c = await client();
   // quote: the 402's specialist block passes through unchanged
   let { r, j } = await call(c, "genesis402_call", { endpoint: "price-bitcoin", params: {} });
-  ok(!r.isError && j.mode === "QUOTE_ONLY" && j.seller.specialist === "prices" && j.seller.collector === 95721 && j.seller.agent_id === 95721 && j.seller.source === "rail" && j.seller.pay_to === TREASURY && j.price.payTo === TREASURY, "quote: the specialist seller from the 402 is kept (agent_id 95721 until minted), payTo untouched", j && j.seller);
+  ok(r.isError && j.mode === "PAYMENT_REQUIRED" && j.seller.specialist === "prices" && j.seller.collector === 95721 && j.seller.agent_id === 95721 && j.seller.source === "rail" && j.seller.pay_to === TREASURY && j.price.payTo === TREASURY, "quote: the specialist seller from the 402 is kept (agent_id 95721 until minted), payTo untouched", j && j.seller);
   ok(j.receipts_url === "https://twin.unykorn.org/receipts?agent=prices", "quote: the receipts link is the specialist's feed", j.receipts_url);
   // paid with a caller-signed payment: quote guard verifies 402 lane and keeps the specialist seller
   const validSig = Buffer.from(JSON.stringify({
@@ -106,7 +106,7 @@ try {
   ok(!/zero-know|insur|guarante|licen[cs]ed|custod|bitgo|fireblocks|falconx/i.test(readme.split("## How this rail uses ERC-8004")[1] || "x-forbidden"), "that section carries no forbidden wording");
   const pkg = JSON.parse(fs.readFileSync("./package.json", "utf8")); const sj = JSON.parse(fs.readFileSync("./server.json", "utf8"));
   ok(pkg.version === VERSION && sj.version === VERSION && sj.packages.every((p) => p.version === VERSION) && fs.readFileSync("./CHANGELOG.md", "utf8").split("\n").slice(0, 8).join("\n").includes(VERSION), `package.json, server.json and CHANGELOG carry ${VERSION}`);
-  ok(/specialists-test\.mjs/.test(pkg.scripts.test), "npm test runs this test");
+  ok(/specialists-test\.mjs/.test(pkg.scripts["test:offline"]) && /test:offline/.test(pkg.scripts.test), "offline and full tests run this test");
 } catch (e) { console.error("SPECIALISTS TEST ERROR", e); fails++; }
 srv.closeAllConnections?.(); await new Promise((r)=>srv.close(r));
 console.log(fails ? "FAILED " + fails : "ALL PASSED");

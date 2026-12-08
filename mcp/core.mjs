@@ -13,12 +13,20 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { wrapFetchWithPaymentFromConfig, decodePaymentResponseHeader } from "@x402/fetch";
 import { ExactEvmScheme } from "@x402/evm";
+import { isPaymentPayload } from "@x402/core/schemas";
 import { privateKeyToAccount } from "viem/accounts";
+import { VERDICT_INPUT } from "./lib/schemas.mjs";
 
-export const VERSION = "0.4.1";
+export const VERSION = "0.5.0";
 const ORIGIN = (process.env.GENESIS402_ORIGIN || "https://twin.unykorn.org").replace(/\/$/, "");
 const BASE = "eip155:8453";
 const BASE_USDC = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+const PAYMENT_META_KEY = "x402/payment";
+const PAYMENT_RESPONSE_META_KEY = "x402/payment-response";
+const CREDIT_HEADER = "X-Genesis402-Credit";
+const CREDIT_TOKEN_RE = /^g402c_[A-Za-z0-9_-]{43}$/;
+const KNOWN_PATHS = Object.freeze({ verdict: "/v1/verdict" });
+const MAX_PAYMENT_BYTES = 16 * 1024;
 
 // Seller identity: who is paid and who issues the receipt. The rail names its seller in the 402 (a `seller` block) and in
 // /.well-known/x402; this package passes that block through unchanged. Until the rail names one, the package default below is
@@ -95,7 +103,7 @@ const priceOf = (name) => {
 const priceTag = (name) => { const usd = priceOf(name); return usd == null ? "Paid (price from the live 402 quote)" : `Paid ($${usd} USDC)`; };
 // The real path from the manifest. Many endpoints do not live at "/" + name
 // (/v1/chat/completions, /defi/yields, /price/bitcoin ...). 0.2.0 assumed they did.
-const pathOf = (name) => { const s = CATALOG.get(name); try { return s && s.endpoint ? new URL(s.endpoint).pathname : "/" + name; } catch { return "/" + name; } };
+const pathOf = (name) => { const s = CATALOG.get(name); try { return s && s.endpoint ? new URL(s.endpoint).pathname : KNOWN_PATHS[name] || "/" + name; } catch { return KNOWN_PATHS[name] || "/" + name; } };
 
 function decodeChallenge(res, body) {
   const h = res.headers.get("payment-required");
@@ -105,7 +113,9 @@ function decodeChallenge(res, body) {
 function baseQuote(challenge) {
   const a = (challenge?.accepts || []).find((x) => x.network === BASE && String(x.asset).toLowerCase() === BASE_USDC);
   if (!a) return null;
-  const atomic = BigInt(a.amount ?? a.maxAmountRequired);
+  const raw = String(a.amount ?? a.maxAmountRequired ?? "");
+  if (!/^\d{1,30}$/.test(raw)) return null;
+  const atomic = BigInt(raw);
   return { atomic: atomic.toString(), usd: Number(atomic) / 1e6, payTo: a.payTo, network: a.network };
 }
 async function preValidate(name, params) {
@@ -150,6 +160,7 @@ function laneMatches(lane, accepted) {
   const accAtomic = parseAtomic(accepted.amount ?? accepted.maxAmountRequired);
   if (laneAtomic === null || accAtomic === null || laneAtomic !== accAtomic) return false;
   return (
+    lane.scheme === accepted.scheme &&
     lane.network === accepted.network &&
     lc(lane.asset) === lc(accepted.asset) &&
     lc(lane.payTo) === lc(accepted.payTo)
@@ -188,13 +199,130 @@ function hasMovementEvidence(body, settlement) {
   return Boolean(body.owed_ticket || body.settle_ticket || body.tx_hash || body.transaction || body.already_delivered);
 }
 
+const exactAccepts = (challenge) => (Array.isArray(challenge?.accepts) ? challenge.accepts : [])
+  .filter((lane) => lane && lane.scheme === "exact" && lane.amount !== undefined)
+  .map((lane) => Object.fromEntries(["scheme", "network", "amount", "asset", "payTo", "maxTimeoutSeconds", "extra"]
+    .filter((key) => lane[key] !== undefined).map((key) => [key, lane[key]])));
+const canonical = (value) => Array.isArray(value) ? value.map(canonical) :
+  value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])])) : value;
+const same = (left, right) => JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
+const contained = (expected, actual) => expected == null || (!!actual && typeof actual === "object" &&
+  Object.keys(expected).every((key) => same(expected[key], actual[key])));
+function matchesAccepted(accepts, accepted) {
+  if (!isObj(accepted)) return null;
+  const { extra: actualExtra, ...actual } = accepted;
+  return accepts.find((quoted) => {
+    const { extra: quotedExtra, ...requirements } = quoted;
+    return same(requirements, actual) && contained(quotedExtra, actualExtra);
+  }) || null;
+}
+function paymentRequired(challenge, url, message, extra = {}) {
+  const accepts = exactAccepts(challenge);
+  if (!accepts.length) return fail({ mode: "QUOTE_ONLY", paid: false, error: "no_exact_lane", resource: url, price: baseQuote(challenge) });
+  const resource = challenge?.resource && typeof challenge.resource === "object"
+    ? { url: challenge.resource.url || url, mimeType: challenge.resource.mimeType || "application/json", ...(typeof challenge.resource.description === "string" ? { description: challenge.resource.description } : {}) }
+    : { url, mimeType: "application/json" };
+  const obj = withSeller({
+    x402Version: 2, error: message, resource, accepts,
+    mode: "PAYMENT_REQUIRED", paid: false, price: baseQuote({ accepts }), ...extra,
+    how_to_pay: `Sign one quoted lane and call this tool again with the PaymentPayload in _meta["${PAYMENT_META_KEY}"] (or the base64 PAYMENT-SIGNATURE value as payment_signature).`
+  }, challenge);
+  return { ...text(obj), structuredContent: obj, isError: true };
+}
+const sampleReceipt = (body) => {
+  const receipt = isObj(body?.receipt) ? body.receipt : {};
+  return receipt.sample === true || receipt.rail === "sample" || receipt.payment?.rail === "sample";
+};
+const sampleNote = "This was the rail's free first call for this wallet. Nothing was settled or charged.";
+const sampleResult = (body, challenge, quote) => ok(withSeller({
+  mode: "SAMPLE", paid: false, sample: true, charged_usd: 0, payment_status: "not_charged",
+  sample_note: sampleNote, price: quote, settlement: null, result: body
+}, challenge));
+const redactSecret = (value, secret) => {
+  if (typeof value === "string") return value.replaceAll(secret, "[redacted]");
+  if (Array.isArray(value)) return value.map((entry) => redactSecret(entry, secret));
+  if (isObj(value)) return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, redactSecret(entry, secret)]));
+  return value;
+};
+const paymentResponseMeta = (result, settlement) => settlement
+  ? { ...result, _meta: { [PAYMENT_RESPONSE_META_KEY]: settlement } }
+  : result;
+function validatePaymentPayload(payment, challenge) {
+  if (!isObj(payment)) return { error: "invalid_payment_payload" };
+  let bytes;
+  try { bytes = Buffer.byteLength(JSON.stringify(payment), "utf8"); } catch { return { error: "invalid_payment_payload" }; }
+  if (bytes > MAX_PAYMENT_BYTES || payment.x402Version !== 2 || !isPaymentPayload(payment) || payment.accepted?.scheme !== "exact") {
+    return { error: "invalid_payment_payload" };
+  }
+  const lane = matchesAccepted(exactAccepts(challenge), payment.accepted);
+  return lane ? { lane } : { error: "quote_changed" };
+}
+const topUpLinks = () => [...CATALOG.values()]
+  .filter((service) => /^credits-\d+$/.test(String(service.name)))
+  .sort((a, b) => Number(a.name.slice(8)) - Number(b.name.slice(8)))
+  .map((service) => ORIGIN + pathOf(service.name));
+
+async function callWithCredit(name, url, init, challenge, quote, credit, quoteStyle) {
+  let response;
+  try {
+    response = await fetch(url, { ...init, headers: { ...init.headers, [CREDIT_HEADER]: credit.token }, redirect: "error", signal: AbortSignal.timeout(60000) });
+  } catch {
+    const obj = withSeller({
+      mode: "PAYMENT_UNCONFIRMED", paid: "unknown", paid_with: "credit", payment_status: "may_have_been_drawn",
+      error: "credit_call_unconfirmed", resource: url, price: quote,
+      recovery: { resource: url, balance_url: `${ORIGIN}/credits/balance`, how_to_recover: `Check the balance at ${ORIGIN}/credits/balance before paying for this call another way. Retrying draws the credit again.` }
+    }, challenge);
+    return { ...text(obj), structuredContent: obj, isError: true };
+  }
+  const body = await response.json().catch(() => null);
+  const safeBody = redactSecret(body, credit.token);
+  const receipt = isObj(body?.receipt) ? body.receipt : {};
+  const credits = isObj(body?.credits) ? body.credits : {};
+  const creditSummary = {};
+  for (const key of ["credit_id", "debit_id", "balance_usd"]) if (credits[key] !== undefined) creditSummary[key] = String(credits[key]).slice(0, 80);
+  if (typeof credits.refunded === "boolean") creditSummary.balance_restored = credits.refunded;
+  if (response.ok && sampleReceipt(body)) return sampleResult(safeBody, challenge, quote);
+  if (response.ok && (receipt.rail === "credits" || receipt.settled_by === "prepaid credit" || receipt.payment?.rail === "credits")) {
+    return ok(withSeller({ mode: "PAID", paid: true, paid_with: "credit", payment_status: "settled", price: quote, settlement: null, credits: creditSummary, result: safeBody }, challenge));
+  }
+  const error = typeof body?.error === "string" ? redactSecret(body.error, credit.token) : "credit_call_failed";
+  if (["credit_token_invalid", "credits_insufficient"].includes(error)) {
+    const status = error === "credit_token_invalid" ? "rejected" : "insufficient";
+    const creditInfo = {
+      status,
+      top_up: topUpLinks(),
+      balance_url: `${ORIGIN}/credits/balance`,
+      ...(typeof body?.credit_id === "string" ? { credit_id: body.credit_id.slice(0, 80) } : {}),
+      ...(body?.balance_usd !== undefined ? { balance_usd: String(body.balance_usd).slice(0, 40) } : {})
+    };
+    const creditFailure = {
+      credit: creditInfo
+    };
+    if (quoteStyle !== "legacy") return paymentRequired(challenge, url, `${error}: the configured prepaid credit could not pay this call.`, creditFailure);
+    return ok(withSeller({
+      mode: "QUOTE_ONLY", paid: false, error, price: quote, resource: url,
+      ...creditFailure
+    }, challenge));
+  }
+  if (credits.refunded === true || body?.charged === false || (response.status >= 400 && response.status < 500 && response.status !== 409)) {
+    return fail(withSeller({ mode: "QUOTE_ONLY", paid: false, paid_with: "credit", error, price: quote, credits: creditSummary }, challenge));
+  }
+  const obj = withSeller({
+    mode: "PAYMENT_UNCONFIRMED", paid: "unknown", paid_with: "credit", payment_status: "may_have_been_drawn",
+    error: "credit_call_unconfirmed", price: quote, resource: url,
+    recovery: { resource: url, balance_url: `${ORIGIN}/credits/balance`, how_to_recover: `Check the balance at ${ORIGIN}/credits/balance before paying for this call another way.` }
+  }, challenge);
+  return { ...text(obj), structuredContent: obj, isError: true };
+}
+
 // payer: { paidFetch, maxUsd } for the local stdio server with its own key, or null.
 // paymentSignature: an x402 v2 payment the CALLER signed for this exact quote (hosted mode).
-async function callPaid(name, params, payer, paymentSignature) {
+async function callPaid(name, params, payer, paymentSignature, payment, credit, quoteStyle) {
   const url = ORIGIN + pathOf(name);
   const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ params }) };
   const invalid = await preValidate(name, params);
   if (invalid) return fail({ error: "invalid_input", endpoint: name, message: invalid.message, checked_by: "free /__validate - nothing was charged and no quote was requested" });
+  if (payment !== undefined && paymentSignature !== undefined) return fail({ error: "two_payments", paid: false, message: "Send one payment: either _meta[\"x402/payment\"] or payment_signature." });
 
   if (paymentSignature !== undefined) {
     if (typeof paymentSignature !== "string" || !paymentSignature.trim() || /^Payment\s/i.test(paymentSignature.trim())) {
@@ -215,9 +343,45 @@ async function callPaid(name, params, payer, paymentSignature) {
 
   const probe = await fetch(url, { ...init, redirect: "error" });
   const probeBody = await probe.json().catch(() => null);
-  if (probe.status !== 402) return probe.ok ? ok(withSeller({ mode: "FREE", paid: false, result: probeBody }, routeSeller(name))) : fail({ status: probe.status, ...probeBody });
+  if (probe.status !== 402) {
+    if (probe.ok) return ok(withSeller({ mode: "FREE", paid: false, result: probeBody }, routeSeller(name)));
+    if (name === "verdict" && probe.status === 404) return fail({ mode: "FREE", paid: false, error: "not_available_yet", status: 404, message: "The verdict endpoint is not available on the rail yet. Nothing was charged." });
+    return fail({ status: probe.status, ...(isObj(probeBody) ? probeBody : {}) });
+  }
   const challenge = decodeChallenge(probe, probeBody);
   const quote = baseQuote(challenge);
+
+  if (payment !== undefined) {
+    const checked = validatePaymentPayload(payment, challenge);
+    if (checked.error) return paymentRequired(challenge, url, checked.error === "quote_changed"
+      ? "No matching payment requirements found: the signed payment does not match the current quote. Nothing was forwarded or charged."
+      : "Invalid x402 v2 PaymentPayload. It was not forwarded and nothing was charged.");
+    let response;
+    try {
+      response = await fetch(url, {
+        ...init, redirect: "error",
+        headers: { ...init.headers, "PAYMENT-SIGNATURE": Buffer.from(JSON.stringify(payment), "utf8").toString("base64") }
+      });
+    } catch {
+      const obj = withSeller({ mode: "PAYMENT_UNCONFIRMED", paid: "unknown", payment_status: "may_have_settled", error: "rail_unreachable", message: "The rail did not answer after the payment was sent. Do not pay again until you have checked whether it settled." }, challenge);
+      return { ...text(obj), structuredContent: obj, isError: true };
+    }
+    const body = await response.json().catch(() => null);
+    if (response.ok && sampleReceipt(body)) return sampleResult(body, challenge, quote);
+    let settlement = null;
+    const settlementHeader = response.headers.get("payment-response") || response.headers.get("x-payment-response");
+    if (settlementHeader) { try { settlement = decodePaymentResponseHeader(settlementHeader); } catch {} }
+    if (response.ok) {
+      const result = ok(withSeller({ mode: "PAID", paid: true, payment_status: "settled", price: quote, settlement, result: body }, challenge));
+      return paymentResponseMeta(result, settlement);
+    }
+    if (hasMovementEvidence(body, settlement)) {
+      const obj = withSeller({ mode: "PAYMENT_UNCONFIRMED", paid: "unknown", payment_status: "may_have_settled", status: response.status, error: "payment_unconfirmed", message: "Your payment may already have been taken. Do not pay again.", settlement }, challenge);
+      return { ...text(obj), structuredContent: obj, isError: true };
+    }
+    if (response.status === 402 && body?.error === "settlement_failed") return paymentRequired(decodeChallenge(response, body) || challenge, url, "The rail reports that settlement failed and no funds moved. Sign a new payment only after reviewing the fresh quote.");
+    return fail(withSeller({ mode: "QUOTE_ONLY", paid: false, status: response.status, ...(isObj(body) ? body : {}) }, challenge));
+  }
 
   if (paymentSignature !== undefined) {
     const check = checkSignedPayment(paymentSignature, challenge);
@@ -229,20 +393,34 @@ async function callPaid(name, params, payer, paymentSignature) {
         quote
       });
     }
-    const res = await fetch(url, { ...init, redirect: "error", headers: { ...init.headers, "PAYMENT-SIGNATURE": paymentSignature.trim() } });
+    let res;
+    try { res = await fetch(url, { ...init, redirect: "error", headers: { ...init.headers, "PAYMENT-SIGNATURE": paymentSignature.trim() } }); }
+    catch {
+      const obj = withSeller({ mode: "PAYMENT_UNCONFIRMED", paid: "unknown", payment_status: "may_have_settled", error: "rail_unreachable", message: "The rail did not answer after the payment was sent. Do not pay again until you have checked whether it settled." }, challenge);
+      return { ...text(obj), structuredContent: obj, isError: true };
+    }
     const body = await res.json().catch(() => null);
     let settlement = null; const pr = res.headers.get("payment-response") || res.headers.get("x-payment-response");
     if (pr) { try { settlement = decodePaymentResponseHeader(pr); } catch {} }
+    if (res.ok && sampleReceipt(body)) return sampleResult(body, challenge, quote);
     if (res.ok) {
-      return ok(withSeller({ mode: "PAID", paid: true, price: quote, settlement, result: body }, challenge));
+      const result = ok(withSeller({ mode: "PAID", paid: true, payment_status: "settled", price: quote, settlement, result: body }, challenge));
+      return paymentResponseMeta(result, settlement);
     }
     if (hasMovementEvidence(body, settlement)) {
-      return fail({ status: res.status, paid: "unknown", message: "Your payment may already have been taken. Do not pay again.", settlement, ...(isObj(body) ? body : {}) });
+      return fail(withSeller({ mode: "PAYMENT_UNCONFIRMED", status: res.status, paid: "unknown", payment_status: "may_have_settled", message: "Your payment may already have been taken. Do not pay again.", settlement, ...(isObj(body) ? body : {}) }, challenge));
     }
-    return fail({ status: res.status, paid: false, ...(isObj(body) ? body : {}) });
+    return fail(withSeller({ mode: "QUOTE_ONLY", status: res.status, paid: false, ...(isObj(body) ? body : {}) }, challenge));
+  }
+
+  if (credit) {
+    if (!quote) return fail({ error: "price_unknown", paid: false, message: "No Base USDC quote is available; nothing was sent with the credit." });
+    if (quote.usd > credit.maxUsd) return fail({ error: "price_above_cap", quote, cap_usd: credit.maxUsd, paid: false });
+    return callWithCredit(name, url, init, challenge, quote, credit, quoteStyle);
   }
 
   if (!payer) {
+    if (quoteStyle !== "legacy") return paymentRequired(challenge, url, "Payment required to access this tool.");
     return ok(withSeller({
       mode: "QUOTE_ONLY", paid: false, resource: url, price: quote,
       also_accepted_networks: (challenge?.accepts || []).map((a) => a.network),
@@ -279,13 +457,43 @@ export function localPayerFromEnv() {
   return { paidFetch: wrapFetchWithPaymentFromConfig(fetch, { schemes: [{ network: BASE, client: new ExactEvmScheme(account) }], spendControls: { maxAmountPerPayment: `$${maxUsd}` } }), maxUsd };
 }
 
+/** Optional prepaid rail credit; quote-only unless live mode and a well-formed token are configured. */
+export function creditFromEnv() {
+  const token = process.env.GENESIS402_CREDIT_TOKEN || "";
+  if (process.env.GENESIS402_LIVE !== "1" || !token) return null;
+  if (!CREDIT_TOKEN_RE.test(token)) {
+    process.stderr.write("[genesis402] GENESIS402_CREDIT_TOKEN has an invalid format; staying quote-only\n");
+    return null;
+  }
+  const maxUsd = Number(process.env.GENESIS402_MAX_USD ?? "0.25");
+  if (!Number.isFinite(maxUsd) || maxUsd <= 0) {
+    process.stderr.write(`[genesis402] GENESIS402_MAX_USD="${process.env.GENESIS402_MAX_USD}" is not positive; staying quote-only\n`);
+    return null;
+  }
+  return { token, maxUsd };
+}
+
 // ---------------------------------------------------------------------------
 // Output schemas. Every successful call returns structuredContent matching one of these.
 // ---------------------------------------------------------------------------
 import { PAID_OUTPUT, CATALOG_OUTPUT, RECEIPT_OUTPUT, PAY_FLOW, PAY_ARG, INSTRUCTIONS } from "./lib/schemas.mjs";
 import { NAMED, TITLES } from "./lib/named-tools.mjs";
 
-export async function createServer({ payer = null, hosted = false } = {}) {
+export async function createServer({
+  payer = null,
+  hosted = false,
+  creditToken = null,
+  creditMaxUsd,
+  quoteStyle = process.env.GENESIS402_QUOTE_STYLE === "legacy" ? "legacy" : "x402"
+} = {}) {
+  if (!["x402", "legacy"].includes(quoteStyle)) throw new Error('quoteStyle must be "x402" or "legacy"');
+  let credit = null;
+  if (creditToken) {
+    if (typeof creditToken !== "string" || !CREDIT_TOKEN_RE.test(creditToken)) throw new Error("creditToken has an invalid format");
+    const maxUsd = Number(creditMaxUsd ?? process.env.GENESIS402_MAX_USD ?? "0.25");
+    if (!Number.isFinite(maxUsd) || maxUsd <= 0) throw new Error("creditMaxUsd must be a positive number");
+    credit = { token: creditToken, maxUsd };
+  }
   await loadCatalog();
   const server = new McpServer({ name: "genesis402", title: "Genesis402 by UnyKorn", version: VERSION }, { instructions: INSTRUCTIONS });
   const ro = { readOnlyHint: true, openWorldHint: true };
@@ -295,7 +503,7 @@ export async function createServer({ payer = null, hosted = false } = {}) {
     const rows = [...CATALOG.values()].filter((s) => (!f || `${s.name} ${s.title || ""} ${s.specialist || ""} ${(s.tags || []).join(" ")}`.toLowerCase().includes(f)) && (!specialist || s.specialist === specialist))
       .sort((a, b) => { const x = a.specialist || "~", y = b.specialist || "~"; return x < y ? -1 : x > y ? 1 : String(a.name) < String(b.name) ? -1 : 1; })
       .map((s) => ({ name: s.name, path: pathOf(s.name), price_usd: priceOf(s.name), title: s.title, parameters: s.parameters, specialist: s.specialist || undefined }));
-    return ok(withSeller({ origin: ORIGIN, total_endpoints: CATALOG.size, matched: rows.length, by_specialist: by, payer_mode: payer ? `LIVE (cap $${payer.maxUsd})` : hosted ? "HOSTED: quote, or pay with your own signed payment_signature" : "QUOTE_ONLY", endpoints: rows.slice(0, 400) }, null));
+    return ok(withSeller({ origin: ORIGIN, total_endpoints: CATALOG.size, matched: rows.length, by_specialist: by, payer_mode: credit ? `CREDIT (cap $${credit.maxUsd})` : payer ? `LIVE (cap $${payer.maxUsd})` : hosted ? "HOSTED: x402 quote, pay with your signed payment" : "QUOTE_ONLY", endpoints: rows.slice(0, 400) }, null));
   });
   server.registerTool("genesis402_receipt", { title: "Look up a receipt (free)", description: "Free, no payment, read-only and idempotent. Fetches one receipt by id from the rail's public receipts feed (twin.unykorn.org/receipts) to confirm that a paid call was settled and delivered. Use after any paid call, or to check a genesis402_prove receipt, using the receipt id returned with that result. It does not list or search receipts; you need the exact id. Returns the receipt exactly as published: the task called, amount in USD, payment rail, settlement transaction hash, settler, payer and timestamp. An unknown id returns an error with HTTP status 404; nothing is charged either way.", inputSchema: { receipt_id: z.string().min(4).max(80).describe("The receipt id exactly as returned with a paid call result or by genesis402_prove, 4 to 80 characters.") }, outputSchema: RECEIPT_OUTPUT, annotations: ro }, async ({ receipt_id }) => {
     const r = await fetch(`${ORIGIN}/receipts/${encodeURIComponent(receipt_id)}`);
@@ -303,15 +511,24 @@ export async function createServer({ payer = null, hosted = false } = {}) {
     const receipt = await r.json().catch(() => null);
     return receipt && typeof receipt === "object" && !Array.isArray(receipt) ? ok(withSeller({ receipt_id, receipt }, receiptSeller(receipt))) : fail({ error: "malformed_receipt", receipt_id });
   });
-  server.registerTool("genesis402_call", { title: "Call any endpoint", description: `Calls any of the ${CATALOG.size ? CATALOG.size + " " : ""}Genesis402 endpoints by name (DeFi, SEC filings, research, web/domain intel, AI text tools, multi-chain reads). Each endpoint has its own price in USDC on Base, listed by genesis402_catalog. Use for any endpoint without a dedicated tool; look up the name and parameters with genesis402_catalog first. Parameters are validated for free before any quote. Without payment_signature (or a local payer) it returns the exact price quote and signs nothing; with payment it returns the result plus the settlement details.`, inputSchema: { endpoint: z.string().min(2).max(64).describe("Endpoint name exactly as listed by genesis402_catalog, e.g. \"defi-yields\" or \"wallet-brief\" (a leading slash is ignored)."), params: z.record(z.any()).optional().describe("Parameters for that endpoint as an object, matching the parameter schema shown in genesis402_catalog. Omit if the endpoint takes none."), ...PAY_ARG }, outputSchema: PAID_OUTPUT, annotations: { readOnlyHint: false, openWorldHint: true } }, async ({ endpoint, params, payment_signature }) => {
+  server.registerTool("genesis402_call", { title: "Call any endpoint", description: `Calls any of the ${CATALOG.size ? CATALOG.size + " " : ""}Genesis402 endpoints by name (DeFi, SEC filings, research, web/domain intel, AI text tools, multi-chain reads). Each endpoint has its own price in USDC on Base, listed by genesis402_catalog. Use for any endpoint without a dedicated tool; look up the name and parameters with genesis402_catalog first. Parameters are validated for free before any quote. Without payment (or a local payer or credit token) it returns the exact price quote and signs nothing; with an x402 payment it returns the result plus settlement details.`, inputSchema: { endpoint: z.string().min(2).max(64).describe("Endpoint name exactly as listed by genesis402_catalog, e.g. \"defi-yields\" or \"wallet-brief\" (a leading slash is ignored)."), params: z.record(z.any()).optional().describe("Parameters for that endpoint as an object, matching the parameter schema shown in genesis402_catalog. Omit if the endpoint takes none."), ...PAY_ARG }, outputSchema: PAID_OUTPUT, annotations: { readOnlyHint: false, openWorldHint: true } }, async ({ endpoint, params, payment_signature }, extra) => {
     await loadCatalog(); const name = String(endpoint).replace(/^\//, "");
-    if (CATALOG_OK && !CATALOG.has(name)) return fail({ error: "unknown_endpoint", endpoint: name, did_you_mean: [...CATALOG.keys()].filter((k) => k.includes(name) || name.includes(k)).slice(0, 8) });
-    return callPaid(name, params || {}, payer, payment_signature);
+    if (CATALOG_OK && !CATALOG.has(name) && !KNOWN_PATHS[name]) return fail({ error: "unknown_endpoint", endpoint: name, did_you_mean: [...CATALOG.keys()].filter((k) => k.includes(name) || name.includes(k)).slice(0, 8) });
+    const payment = extra?._meta?.[PAYMENT_META_KEY];
+    return callPaid(name, params || {}, payer, payment_signature, payment, credit, quoteStyle);
   });
   for (const [tool, endpoint, blurb, schema] of NAMED) {
     if (CATALOG_OK && !CATALOG.has(endpoint)) continue;
-    server.registerTool(tool, { title: TITLES[tool] || tool, description: `${priceTag(endpoint)}. ${blurb} ${PAY_FLOW}`, inputSchema: { ...schema, ...PAY_ARG }, outputSchema: PAID_OUTPUT, annotations: { readOnlyHint: false, openWorldHint: true } }, async ({ payment_signature, ...p }) => callPaid(endpoint, p, payer, payment_signature));
+    server.registerTool(tool, { title: TITLES[tool] || tool, description: `${priceTag(endpoint)}. ${blurb} ${PAY_FLOW}`, inputSchema: { ...schema, ...PAY_ARG }, outputSchema: PAID_OUTPUT, annotations: { readOnlyHint: false, openWorldHint: true } }, async ({ payment_signature, ...p }, extra) => callPaid(endpoint, p, payer, payment_signature, extra?._meta?.[PAYMENT_META_KEY], credit, quoteStyle));
   }
+
+  server.registerTool("genesis402_verdict", {
+    title: "Independent risk verdict",
+    description: `Independent verdict on one address, contract, agent, domain or transaction. Returns clear, caution, block or unknown with a score, named reasons and sources, and a signed receipt. A screening signal only, not legal advice or a sanctions clearance. ${PAY_FLOW}`,
+    inputSchema: { ...VERDICT_INPUT, ...PAY_ARG },
+    outputSchema: PAID_OUTPUT,
+    annotations: { readOnlyHint: false, openWorldHint: true }
+  }, async ({ subject, payment_signature }, extra) => callPaid("verdict", { subject }, payer, payment_signature, extra?._meta?.[PAYMENT_META_KEY], credit, quoteStyle));
 
   server.registerPrompt("counterparty-due-diligence", {
     title: "Counterparty registry & sanctions workflow",

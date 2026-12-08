@@ -65,7 +65,7 @@ try {
 
   mode = "rail"; c = await client();
   let { r, j } = await call(c, "genesis402_call", { endpoint: "check-address", params: { address: "0x0000000000000000000000000000000000000000" } });
-  ok(!r.isError && j && j.mode === "QUOTE_ONLY" && j.seller && j.seller.agent_id === 95721 && j.seller.registry_address === REGISTRY && j.seller.chain === "base" && j.seller.source === "rail", "quote: seller 95721 from the rail's 402", j && j.seller);
+  ok(r.isError && j && j.mode === "PAYMENT_REQUIRED" && j.seller && j.seller.agent_id === 95721 && j.seller.registry_address === REGISTRY && j.seller.chain === "base" && j.seller.source === "rail", "quote: seller 95721 from the rail's 402", j && j.seller);
   ok(j.seller.receipts === "https://twin.unykorn.org/receipts" && j.receipts_url === "https://twin.unykorn.org/receipts", "quote: carries the receipts link");
   ok(j.price && j.price.payTo === TREASURY && j.seller.pay_to === TREASURY, "quote: payTo untouched and equal to the seller's pay_to");
 

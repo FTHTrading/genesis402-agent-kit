@@ -1,8 +1,40 @@
 // Boots the MCP server over stdio exactly as Claude Desktop / Cursor would,
 // and lists the tools it advertises. Never sets GENESIS402_LIVE.
 import { spawn } from "node:child_process";
+import http from "node:http";
 
-const p = spawn(process.execPath, ["index.mjs"], { stdio: ["pipe", "pipe", "pipe"] });
+const fakeRail = http.createServer((req, res) => {
+  const chunks = [];
+  req.on("data", (chunk) => chunks.push(chunk));
+  req.on("end", () => {
+    const body = Buffer.concat(chunks).toString("utf8");
+    const send = (status, data, headers = {}) => {
+      res.writeHead(status, { "content-type": "application/json", ...headers });
+      res.end(JSON.stringify(data));
+    };
+    const origin = `http://127.0.0.1:${fakeRail.address().port}`;
+    if (req.url === "/.well-known/x402") {
+      return send(200, { services: [{ name: "evm-multi-chain-scan", endpoint: `${origin}/evm-multi-chain-scan`, price: { usd: 0.01 } }] });
+    }
+    if (req.url === "/__validate") {
+      const input = JSON.parse(body);
+      return send(200, input.params?.address === "nope"
+        ? { checked: true, valid: false, message: "address is invalid" }
+        : { checked: true, valid: true });
+    }
+    if (req.url === "/evm-multi-chain-scan") {
+      const challenge = { x402Version: 2, accepts: [{ scheme: "exact", network: "eip155:8453", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", amount: "10000", payTo: "0x00000000000000000000000000000000000000aa" }] };
+      return send(402, challenge, { "payment-required": Buffer.from(JSON.stringify(challenge)).toString("base64") });
+    }
+    return send(404, { error: "not_found" });
+  });
+});
+await new Promise((resolve) => fakeRail.listen(0, "127.0.0.1", resolve));
+const origin = `http://127.0.0.1:${fakeRail.address().port}`;
+const p = spawn(process.execPath, ["index.mjs"], {
+  stdio: ["pipe", "pipe", "pipe"],
+  env: { ...process.env, GENESIS402_ORIGIN: origin, GENESIS402_LIVE: "0" }
+});
 let buf = "";
 const seen = new Map();
 
@@ -68,7 +100,7 @@ try {
     params: { name: "genesis402_call", arguments: { endpoint: "evm-multi-chain-scan", params: { address: "0x0000000000000000000000000000000000000000" } } } });
   const quote = await waitFor(6);
   const q = JSON.parse(quote.result.content[0].text);
-  if (quote.result.isError || quote.result.structuredContent?.mode !== "QUOTE_ONLY") throw new Error("quote: structuredContent missing or wrong mode: " + JSON.stringify(quote.result).slice(0, 300));
+  if (!quote.result.isError || quote.result.structuredContent?.mode !== "PAYMENT_REQUIRED") throw new Error("quote: structuredContent missing or wrong mode: " + JSON.stringify(quote.result).slice(0, 300));
   console.log(`\nvalid params -> mode=${q.mode} price=$${q.price?.usd} (nothing signed)`);
 } catch (e) {
   console.error("BOOT TEST FAILED:", e.message);
@@ -76,4 +108,5 @@ try {
   process.exit(1);
 }
 p.kill();
+await new Promise((resolve) => fakeRail.close(resolve));
 process.exit(0);
