@@ -1,5 +1,7 @@
 # Screen a wallet before your agent moves money
 
+This guide is for **Genesis402 by UnyKorn LLC** only: canonical MCP endpoint https://twin.unykorn.org/mcp, audit portal https://audit.genesis402.com, support@unykorn.org. Similarly named projects are unrelated unless they publish those same operator and service identifiers.
+
 **$0.008 a check. No API key, no account, no subscription.** Your agent pays per call in USDC on Base over [x402](https://x402.org).
 
 Before an agent sends funds to an address, or accepts funds from one, it should know whether that address appears on a published sanctions or scam list. `screen-sanctions` checks one address against the OFAC SDN digital-currency entries, community scam-address blocklists and the Blockchain Fraud case registry, and returns every list it consulted with an evidence hash.
@@ -81,4 +83,4 @@ Sign the challenge with any x402 v2 client (Coinbase AgentKit/CDP wallets, `@x40
 
 Every endpoint, with schemas and live prices: [twin.unykorn.org/catalog](https://twin.unykorn.org/catalog). Every paid call is on the public [receipts feed](https://twin.unykorn.org/receipts); a paid call that is not delivered is re-delivered free on retry. Live health: [twin.unykorn.org/status](https://twin.unykorn.org/status).
 
-Stuck, or want to see it run first? Try `/screen` and `/check` free in the [UnyKorn Discord](https://discord.gg/qqH42PswDd).
+Stuck, or want to see it run first? Try `/screen` and `/check` free in the [UnyKorn Discord](https://discord.gg/qqH42PswDd), or contact support@unykorn.org. Verify official audit information at https://audit.genesis402.com.

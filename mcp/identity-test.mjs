@@ -10,7 +10,7 @@ const ok = (c, m, extra) => { console.log((c ? "PASS " : "FAIL ") + m + (!c && e
 const TREASURY = "0x7d9a65d06dcc435a52D5880C6310Bd6E96c156DB";
 const REGISTRY = "0x8004A169FB4a3325136EB29fA0ceB6D2e539a432";
 let mode = "rail";       // rail: the 402 carries seller | manifest: only the manifest does | none: neither | desk: a desk seller
-const RAIL_SELLER = { agent: "genesis402", name: "Genesis402", agent_id: 95721, registry: "eip155:8453:" + REGISTRY, registry_address: REGISTRY, chain: "base", network: "eip155:8453", pay_to: TREASURY, card: "https://twin.unykorn.org/.well-known/agent-registration.json", receipts: "https://twin.unykorn.org/receipts", storefront: "https://genesis402.com" };
+const RAIL_SELLER = { agent: "genesis402", name: "Genesis402 by UnyKorn LLC", agent_id: 95721, registry: "eip155:8453:" + REGISTRY, registry_address: REGISTRY, chain: "base", network: "eip155:8453", pay_to: TREASURY, card: "https://twin.unykorn.org/.well-known/agent-registration.json", receipts: "https://twin.unykorn.org/receipts", storefront: "https://audit.genesis402.com" };
 const DESK_SELLER = { agent: "evidence-01", name: "The Examiner", agent_id: 96494, registry: "eip155:8453:" + REGISTRY, wallet: "0x117459d013492eC5fF90387B16764e753C506ec9", pay_to: "0x117459d013492eC5fF90387B16764e753C506ec9", network: "eip155:8453" };
 
 const srv = http.createServer((q, r) => {
@@ -51,6 +51,7 @@ try {
   let c = await client();
   const info = c.getServerVersion();
   ok(info.version === VERSION, "serverInfo version equals VERSION (" + VERSION + ")");
+  ok(info.name === "io.github.FTHTrading/genesis402-mcp" && info.title === "Genesis402 by UnyKorn LLC", "serverInfo uses the canonical namespaced identity and legal brand", info);
   const instr = c.getInstructions() || "";
   ok(/95721/.test(instr) && instr.includes(REGISTRY) && /receipts/i.test(instr), "server instructions name agent 95721, the registry and the receipts link");
   const pkg = JSON.parse(fs.readFileSync("./package.json", "utf8")); const sj = JSON.parse(fs.readFileSync("./server.json", "utf8"));

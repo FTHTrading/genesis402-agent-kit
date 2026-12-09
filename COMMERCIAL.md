@@ -1,6 +1,6 @@
 # Commercial Licensing & Enterprise Deployment
 
-This repository is maintained by **UnyKorn LLC** as non-custodial institutional software infrastructure.
+**Genesis402 by UnyKorn LLC** is maintained as non-custodial institutional software infrastructure. Its canonical MCP endpoint is https://twin.unykorn.org/mcp and its audit portal is https://audit.genesis402.com. Similarly named projects are unrelated unless they identify this operator and these canonical resources.
 
 ## 1. Evaluation & Open-Source Access
 
@@ -33,5 +33,5 @@ All software in this repository operates strictly as **non-custodial software ra
 
 For enterprise licensing, white-label deployment, or one-time evaluation access terms:
 
-- **Commercial & Enterprise Inquiries:** `ops@unykorn.org`
+- **Support, Commercial & Enterprise Inquiries:** `support@unykorn.org`
 - **Security Disclosures:** See `SECURITY.md` in this repository.

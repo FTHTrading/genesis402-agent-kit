@@ -3,10 +3,14 @@
 Report a vulnerability privately through GitHub private vulnerability reporting for this repository:
 https://github.com/FTHTrading/genesis402-agent-kit/security/advisories/new
 
+For urgent routing or questions that do not contain exploit details, write to `support@unykorn.org`.
+
 Please do not open a public issue for security reports. Reports are acknowledged within 3 business days.
 
 ## Scope
-- `genesis402-mcp` (this package) and the hosted endpoint `https://twin.unykorn.org/mcp`.
+- `genesis402-mcp`, operated as **Genesis402 by UnyKorn LLC**, and the canonical hosted endpoint `https://twin.unykorn.org/mcp`.
+- Official audit evidence is linked from `https://audit.genesis402.com`.
+- Projects with similar names are not in scope unless they use the official UnyKorn LLC repository and endpoint identifiers above.
 - The rail's endpoints are in scope for authorization and payment-bypass issues: a paid call returning data without a settled payment, receipt forgery, replay of a payment.
 
 ## What this client guarantees

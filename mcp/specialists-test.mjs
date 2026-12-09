@@ -10,7 +10,7 @@ const ok = (c, m, extra) => { console.log((c ? "PASS " : "FAIL ") + m + (!c && e
 const TREASURY = "0x7d9a65d06dcc435a52D5880C6310Bd6E96c156DB";
 const REGISTRY = "0x8004A169FB4a3325136EB29fA0ceB6D2e539a432";
 let minted = false;   // the prices specialist has an id once minted
-const sellerFor = (origin) => ({ agent: "prices", name: "Genesis402 Prices", agent_id: minted ? 1300001 : 95721, specialist: "prices", collector: 95721, registry: "eip155:8453:" + REGISTRY, registry_address: REGISTRY, chain: "base", network: "eip155:8453", wallet: TREASURY, pay_to: TREASURY, card: "https://twin.unykorn.org/agents/prices/registration.json", receipts: "https://twin.unykorn.org/receipts?agent=" + (minted ? 1300001 : "prices"), storefront: "https://genesis402.com" });
+const sellerFor = (origin) => ({ agent: "prices", name: "Genesis402 by UnyKorn LLC — prices", agent_id: minted ? 1300001 : 95721, specialist: "prices", collector: 95721, registry: "eip155:8453:" + REGISTRY, registry_address: REGISTRY, chain: "base", network: "eip155:8453", wallet: TREASURY, pay_to: TREASURY, card: "https://twin.unykorn.org/agents/prices/registration.json", receipts: "https://twin.unykorn.org/receipts?agent=" + (minted ? 1300001 : "prices"), storefront: "https://audit.genesis402.com" });
 const SERVICES = (origin) => [
   { name: "price-bitcoin", endpoint: origin + "/price/bitcoin", price: { usd: 0.003 }, title: "Bitcoin price", tags: ["price"], specialist: "prices" },
   { name: "price-ethereum", endpoint: origin + "/price/ethereum", price: { usd: 0.003 }, title: "Ethereum price", tags: ["price"], specialist: "prices" },

@@ -3,6 +3,16 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 /** Package version, also reported as serverInfo.version in the MCP handshake. */
 export declare const VERSION: string;
+/** Canonical display name used across package and registry metadata. */
+export declare const BRAND: string;
+/** MCP Registry identity for this package. */
+export declare const SERVER_NAME: string;
+/** Canonical hosted Streamable HTTP endpoint. */
+export declare const MCP_URL: string;
+/** Official audit portal. */
+export declare const AUDIT_URL: string;
+/** Official operator support address. */
+export declare const SUPPORT_EMAIL: string;
 
 /**
  * Load (or refresh) the endpoint catalog from the rail's /.well-known/x402 manifest.

@@ -29,7 +29,7 @@ http.createServer(async (req, res) => {
   if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
   if (url.pathname === "/mcp/health" || (url.pathname === "/mcp" && req.method === "GET" && !String(req.headers.accept || "").includes("text/event-stream"))) {
     res.writeHead(200, { "content-type": "application/json" });
-    return res.end(JSON.stringify({ ok: true, service: "genesis402-mcp (hosted)", version: VERSION, transport: "streamable-http", endpoint: "https://twin.unykorn.org/mcp", tools_backed_by_endpoints: catalogSize(), holds_keys: false, calls }));
+    return res.end(JSON.stringify({ ok: true, service: "Genesis402 by UnyKorn LLC MCP", version: VERSION, operator: "UnyKorn LLC", transport: "streamable-http", endpoint: "https://twin.unykorn.org/mcp", audit: "https://audit.genesis402.com", support: "support@unykorn.org", tools_backed_by_endpoints: catalogSize(), holds_keys: false, calls }));
   }
   if (url.pathname !== "/mcp") { res.writeHead(404); return res.end(); }
   if (req.method !== "POST") { res.writeHead(405, { allow: "POST, GET, OPTIONS" }); return res.end(); }

@@ -1,4 +1,6 @@
-# Genesis402 MCP server (stdio), quote-only by default.
+# Genesis402 by UnyKorn LLC MCP server (stdio), quote-only by default.
+# Canonical endpoint: https://twin.unykorn.org/mcp
+# Audit: https://audit.genesis402.com | Support: support@unykorn.org
 #
 # Build:  docker build -t genesis402-mcp .
 # Run:    docker run --rm -i genesis402-mcp

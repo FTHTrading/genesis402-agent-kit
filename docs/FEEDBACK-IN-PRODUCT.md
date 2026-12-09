@@ -2,6 +2,8 @@
 
 Status: PROPOSAL. Nothing in this file is implemented. It is a specification for the rail's release lane to pick up later. Written 2026-11-26.
 
+This proposal applies only to **Genesis402 by UnyKorn LLC** at https://twin.unykorn.org/mcp, with audit evidence at https://audit.genesis402.com and support at support@unykorn.org. It must not be treated as metadata for another similarly named project.
+
 ## Why
 
 Today a caller who pays for a call has no pointer to a place where they can say how it went. The only link that reaches every caller is one that travels with the tool description and with the receipt. The text below is the same for every caller. It is never shown to some callers and withheld from others, and it asks for no particular answer.

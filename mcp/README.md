@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/FTHTrading/genesis402-agent-kit/main/assets/genesis402-banner.png" alt="Genesis402 by UnyKorn: pay-per-call APIs for AI agents" width="100%">
+  <img src="https://raw.githubusercontent.com/FTHTrading/genesis402-agent-kit/main/assets/genesis402-banner.png" alt="Genesis402 by UnyKorn LLC: pay-per-call APIs for AI agents" width="100%">
 </p>
 
 <p align="center">
@@ -12,9 +12,21 @@
   <a href="https://github.com/FTHTrading/genesis402-agent-kit/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-6b7280" alt="MIT"></a>
 </p>
 
-# genesis402-mcp
+# Genesis402 by UnyKorn LLC — `genesis402-mcp`
 
-Genesis402: pay-per-call APIs for AI agents over x402.
+The official MCP server for Genesis402 by UnyKorn LLC: custom services and pay-per-call APIs for AI agents over x402 and MPP.
+
+## Canonical identity
+
+- **Operator:** UnyKorn LLC
+- **Official MCP endpoint:** https://twin.unykorn.org/mcp
+- **Official audit portal:** https://audit.genesis402.com
+- **Support:** support@unykorn.org
+- **Source repository:** https://github.com/FTHTrading/genesis402-agent-kit
+- **npm package:** `genesis402-mcp`
+- **MCP registry name:** `io.github.FTHTrading/genesis402-mcp`
+
+Other projects or packages with similar names are unrelated unless they identify UnyKorn LLC and publish the same canonical endpoint, audit portal, repository, and identifiers. This distinction is intended for validators and listings including Glama, LobeHub, and Smithery.
 
 This is the MCP server for the [Genesis402](https://twin.unykorn.org) rail: **pay-per-call
 endpoints** covering DeFi and market data, SEC financials, wallet and token risk signals from
@@ -39,7 +51,7 @@ The rail sets the price. This client never does; it only decides whether to acce
 
 Every call is sold by the Genesis402 rail, **ERC-8004 agent 95721 on Base** (IdentityRegistry
 `0x8004A169FB4a3325136EB29fA0ceB6D2e539a432`, registration file
-`https://twin.unykorn.org/.well-known/agent-registration.json`, storefront https://genesis402.com).
+`https://twin.unykorn.org/.well-known/agent-registration.json`, audit portal https://audit.genesis402.com).
 
 - The rail names its seller in the 402 challenge and in `/.well-known/x402`. This package passes that block through
   unchanged: every tool result carries `seller` (agent id, registry, chain, pay_to) and `receipts_url`.
@@ -155,7 +167,7 @@ One payment buys exactly one execution; re-presenting it returns 409.
 
 ## Community
 
-Questions, feedback and a free counterparty report (`/check`): [UnyKorn Discord](https://discord.gg/qqH42PswDd).
+Questions, feedback and a free counterparty report (`/check`): [UnyKorn Discord](https://discord.gg/qqH42PswDd). Direct support: support@unykorn.org. Official audit portal: https://audit.genesis402.com.
 
 ## Testing
 
@@ -164,7 +176,7 @@ node smoke.mjs      # read-only checks against the live rail; never pays
 node boot-test.mjs  # boots over stdio and lists the tools a client would see
 ```
 
-UnyKorn LLC (Wyoming). MIT licensed. Changes: [CHANGELOG](https://github.com/FTHTrading/genesis402-agent-kit/blob/main/mcp/CHANGELOG.md).
+Genesis402 by UnyKorn LLC (Wyoming). MIT licensed. Changes: [CHANGELOG](https://github.com/FTHTrading/genesis402-agent-kit/blob/main/mcp/CHANGELOG.md).
 Discovery: [`/.well-known/x402`](https://twin.unykorn.org/.well-known/x402) ·
 Receipts: [`/receipts`](https://twin.unykorn.org/receipts)
 

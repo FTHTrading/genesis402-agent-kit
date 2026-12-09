@@ -1,14 +1,14 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.FTHTrading/genesis402-mcp",
-  "title": "Genesis402 by UnyKorn (x402 pay-per-call)",
-  "description": "Counterparty checks and pay-per-call APIs over x402. Seller: ERC-8004 agent 95721 on Base.",
+  "title": "Genesis402 by UnyKorn LLC",
+  "description": "Genesis402 by UnyKorn LLC: x402 services and custom agent tools. Seller: ERC-8004 agent 95721.",
   "repository": {
     "url": "https://github.com/FTHTrading/genesis402-agent-kit",
     "source": "github",
     "subfolder": "mcp"
   },
-  "websiteUrl": "https://twin.unykorn.org/catalog",
+  "websiteUrl": "https://audit.genesis402.com",
   "version": "0.4.1",
   "packages": [
     {
@@ -71,15 +71,23 @@
     "io.modelcontextprotocol.registry/publisher-provided": {
       "seller": {
         "agent": "genesis402",
-        "name": "Genesis402",
+        "name": "Genesis402 by UnyKorn LLC",
         "agent_id": 95721,
         "registry": "eip155:8453:0x8004A169FB4a3325136EB29fA0ceB6D2e539a432",
         "registry_address": "0x8004A169FB4a3325136EB29fA0ceB6D2e539a432",
         "chain": "base",
         "card": "https://twin.unykorn.org/.well-known/agent-registration.json",
         "receipts": "https://twin.unykorn.org/receipts",
-        "storefront": "https://genesis402.com"
-      }
+        "storefront": "https://audit.genesis402.com"
+      },
+      "operator": {
+        "name": "UnyKorn LLC",
+        "support_email": "support@unykorn.org",
+        "website": "https://unykorn.ai"
+      },
+      "official_mcp_endpoint": "https://twin.unykorn.org/mcp",
+      "audit_portal": "https://audit.genesis402.com",
+      "identity_note": "The official Genesis402 service covered by this definition is operated by UnyKorn LLC. Other projects with similar names are unrelated unless they publish this repository, endpoint, and operator identity."
     }
   }
 }

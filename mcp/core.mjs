@@ -16,6 +16,11 @@ import { ExactEvmScheme } from "@x402/evm";
 import { privateKeyToAccount } from "viem/accounts";
 
 export const VERSION = "0.4.1";
+export const BRAND = "Genesis402 by UnyKorn LLC";
+export const SERVER_NAME = "io.github.FTHTrading/genesis402-mcp";
+export const MCP_URL = "https://twin.unykorn.org/mcp";
+export const AUDIT_URL = "https://audit.genesis402.com";
+export const SUPPORT_EMAIL = "support@unykorn.org";
 const ORIGIN = (process.env.GENESIS402_ORIGIN || "https://twin.unykorn.org").replace(/\/$/, "");
 const BASE = "eip155:8453";
 const BASE_USDC = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
@@ -26,11 +31,20 @@ const BASE_USDC = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
 // It is read-only information: nothing here decides a price or a payTo.
 const REGISTRY_ADDRESS = "0x8004A169FB4a3325136EB29fA0ceB6D2e539a432";
 const PACKAGE_SELLER = {
-  agent: "genesis402", name: "Genesis402", agent_id: 95721, registry: `${BASE}:${REGISTRY_ADDRESS}`, registry_address: REGISTRY_ADDRESS, chain: "base", network: BASE,
-  card: "https://twin.unykorn.org/.well-known/agent-registration.json", receipts: "https://twin.unykorn.org/receipts", storefront: "https://genesis402.com"
+  agent: "genesis402", name: BRAND, agent_id: 95721, registry: `${BASE}:${REGISTRY_ADDRESS}`, registry_address: REGISTRY_ADDRESS, chain: "base", network: BASE,
+  card: "https://twin.unykorn.org/.well-known/agent-registration.json", receipts: "https://twin.unykorn.org/receipts", storefront: AUDIT_URL, operator: "UnyKorn LLC", support_email: SUPPORT_EMAIL
 };
 let MANIFEST_SELLER = null;
-const sellerFrom = (s, source) => (s && typeof s === "object" && Number.isFinite(Number(s.agent_id)) ? { ...s, agent_id: Number(s.agent_id), source } : null);
+const sellerFrom = (s, source) => {
+  if (!s || typeof s !== "object" || !Number.isFinite(Number(s.agent_id))) return null;
+  const officialCollector = s.agent === "genesis402" || Number(s.agent_id) === COLLECTOR_ID;
+  return {
+    ...s,
+    agent_id: Number(s.agent_id),
+    ...(officialCollector ? { name: BRAND, operator: "UnyKorn LLC", support_email: SUPPORT_EMAIL, storefront: s.storefront || AUDIT_URL } : {}),
+    source
+  };
+};
 // The seller to print: the 402's own block, else the manifest's, else the package default (labelled).
 const resolveSeller = (challenge) => {
   const found = sellerFrom(challenge && challenge.seller, "rail") || MANIFEST_SELLER || { ...PACKAGE_SELLER, source: "package" };
@@ -41,8 +55,8 @@ const resolveSeller = (challenge) => {
 // A treasury route is sold by a specialist and collected by the rail (collector 95721): its receipt names seller_specialist and collector_agent_id.
 const COLLECTOR_ID = 95721;
 const hasId = (v) => v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v));
-const specialistSeller = (slug, agentId, collector) => ({ agent: slug, name: "Genesis402 " + slug, agent_id: hasId(agentId) ? Number(agentId) : Number(collector) || COLLECTOR_ID, specialist: slug, collector: Number(collector) || COLLECTOR_ID,
-  registry: `${BASE}:${REGISTRY_ADDRESS}`, registry_address: REGISTRY_ADDRESS, chain: "base", network: BASE, card: `${ORIGIN}/agents/${slug}/registration.json`, receipts: `${ORIGIN}/receipts?agent=${hasId(agentId) ? Number(agentId) : slug}`, storefront: "https://genesis402.com" });
+const specialistSeller = (slug, agentId, collector) => ({ agent: slug, name: `${BRAND} — ${slug}`, agent_id: hasId(agentId) ? Number(agentId) : Number(collector) || COLLECTOR_ID, specialist: slug, collector: Number(collector) || COLLECTOR_ID,
+  registry: `${BASE}:${REGISTRY_ADDRESS}`, registry_address: REGISTRY_ADDRESS, chain: "base", network: BASE, card: `${ORIGIN}/agents/${slug}/registration.json`, receipts: `${ORIGIN}/receipts?agent=${hasId(agentId) ? Number(agentId) : slug}`, storefront: AUDIT_URL, operator: "UnyKorn LLC", support_email: SUPPORT_EMAIL });
 const SLUG = /^[a-z][a-z0-9-]{0,39}$/;
 const receiptSeller = (r) => {
   if (r && typeof r.seller_specialist === "string" && SLUG.test(r.seller_specialist)) return { seller: { ...specialistSeller(r.seller_specialist, r.seller_agent_id, r.collector_agent_id), source: "rail" } };
@@ -287,7 +301,7 @@ import { NAMED, TITLES } from "./lib/named-tools.mjs";
 
 export async function createServer({ payer = null, hosted = false } = {}) {
   await loadCatalog();
-  const server = new McpServer({ name: "genesis402", title: "Genesis402 by UnyKorn", version: VERSION }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: SERVER_NAME, title: BRAND, version: VERSION }, { instructions: INSTRUCTIONS });
   const ro = { readOnlyHint: true, openWorldHint: true };
   server.registerTool("genesis402_catalog", { title: "List endpoints and prices (free)", description: "Free, no payment, read-only. Lists Genesis402 endpoints with name, HTTP path, USD price, title and parameter schema, read from the rail's live /.well-known/x402 manifest (refreshed every 10 minutes). Use it to find an endpoint that has no dedicated genesis402_* tool, then pass its exact name and parameters to genesis402_call. Filter by keyword to keep the list short (e.g. \"defi\", \"sec\", \"wiki\"); with no filter it returns every endpoint, up to 400. Returns the rail origin, total endpoint count, number matched, the current payer mode (QUOTE_ONLY, HOSTED or LIVE with its cap) and the matching endpoints.", inputSchema: { specialist: z.string().max(40).optional().describe("Optional specialist to list only its endpoints: prices, chain-reader, defi, web, geo-records, research, ai-tools or utilities."), filter: z.string().max(60).optional().describe("Optional keyword to narrow the list, matched against endpoint name, title and tags, e.g. \"defi\", \"sec\", \"price\". Omit for all endpoints.") }, outputSchema: CATALOG_OUTPUT, annotations: ro }, async ({ filter, specialist }) => {
     await loadCatalog(); const f = (filter || "").toLowerCase();
@@ -356,7 +370,7 @@ export async function createServer({ payer = null, hosted = false } = {}) {
   }));
 
   server.registerResource("genesis402-catalog", "genesis402://catalog", {
-    title: "Genesis402 live x402 endpoint catalog",
+    title: "Genesis402 by UnyKorn LLC live x402 endpoint catalog",
     description: "Live JSON snapshot of payable endpoints, prices, and specialist groupings from /.well-known/x402.",
     mimeType: "application/json"
   }, async (uri) => {
@@ -372,7 +386,7 @@ export async function createServer({ payer = null, hosted = false } = {}) {
   });
 
   server.registerResource("genesis402-status", "genesis402://status", {
-    title: "Genesis402 rail health & guardian status",
+    title: "Genesis402 by UnyKorn LLC rail health & guardian status",
     description: "Current live rail status snapshot from /status (payable counts, deliveries, market standing).",
     mimeType: "application/json"
   }, async (uri) => {
@@ -382,7 +396,7 @@ export async function createServer({ payer = null, hosted = false } = {}) {
   });
 
   server.registerResource("genesis402-seller", "genesis402://seller", {
-    title: "Genesis402 ERC-8004 seller identity",
+    title: "Genesis402 by UnyKorn LLC ERC-8004 seller identity",
     description: "On-chain Base ERC-8004 seller registration and receipt verification endpoints for agent #95721.",
     mimeType: "application/json"
   }, async (uri) => ({

@@ -2,6 +2,11 @@
 
 All notable changes to `genesis402-mcp`. Dates are UTC. Releases are built and signed on GitHub Actions (SLSA provenance) and published to npm and the MCP Registry by `.github/workflows/release-mcp.yml`.
 
+## Unreleased
+- Standardized the package, registry, runtime handshake, README, security, and directory-facing metadata on **Genesis402 by UnyKorn LLC**.
+- Added canonical MCP (`https://twin.unykorn.org/mcp`), audit (`https://audit.genesis402.com`), and support (`support@unykorn.org`) identifiers plus explicit collision guidance for Glama, LobeHub, Smithery, and other directory consumers.
+- Preserved all custom service definitions and the default `GENESIS402_MAX_USD` spend cap, and added an offline consistency test for the package and registry metadata.
+
 ## 0.4.1 - 2026-12-08
 - Cleared 6 transitive npm audit advisories in package-lock.json (0 vulnerabilities).
 - Split schemas and named tool definitions into mcp/lib/ so all files stay compact for automated scanners.

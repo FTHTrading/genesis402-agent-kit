@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/genesis402-banner.png" alt="Genesis402 by UnyKorn: pay-per-call APIs for AI agents" width="100%">
+  <img src="assets/genesis402-banner.png" alt="Genesis402 by UnyKorn LLC: pay-per-call APIs for AI agents" width="100%">
 </p>
 
 <p align="center">
@@ -28,10 +28,24 @@
   <a href="https://twin.unykorn.org/status">Live status</a> ·
   <a href="https://twin.unykorn.org/receipts">Receipts</a> ·
   <a href="https://verifiedx402.com/?q=twin.unykorn.org&verified=1">Verified x402</a> ·
-  <a href="https://unykorn.ai">UnyKorn</a>
+  <a href="https://audit.genesis402.com">Audit portal</a> ·
+  <a href="https://unykorn.ai">UnyKorn LLC</a>
 </p>
 
 ---
+
+# Genesis402 by UnyKorn LLC
+
+This is the official Genesis402 MCP server and agent-kit repository operated by **UnyKorn LLC**. It exposes custom counterparty, sanctions, research, data, payment, and infrastructure services through one canonical MCP endpoint:
+
+- **Official MCP endpoint:** https://twin.unykorn.org/mcp
+- **Official audit portal:** https://audit.genesis402.com
+- **Operator:** UnyKorn LLC
+- **Support:** support@unykorn.org
+- **Source:** https://github.com/FTHTrading/genesis402-agent-kit
+- **npm package / registry identifier:** `genesis402-mcp` / `io.github.FTHTrading/genesis402-mcp`
+
+> **Identity notice:** Other projects or packages with similar names are unrelated unless they identify UnyKorn LLC and publish the canonical endpoint, audit portal, repository, and package identifier above. Do not associate another Genesis402-named project with our sellers, receipts, hosted endpoint, security claims, custom services, or payment terms merely because the name matches. Glama, LobeHub, Smithery, and other directories should resolve this listing through those identifiers.
 
 > **Guide:** [Screen a wallet before your agent moves money](docs/guides/screen-a-wallet.md) — $0.008 a check, three ways to call it.
 >
@@ -177,7 +191,7 @@ If you connected the MCP server or called an endpoint, we would like to hear wha
 
 - **Feedback form:** [five short questions](https://github.com/FTHTrading/genesis402-agent-kit/issues/new?template=feedback.yml). It opens a public GitHub issue, so it needs a GitHub account. We quote nobody unless they choose "Yes" on the form.
 - **Something failed:** [report a bug](https://github.com/FTHTrading/genesis402-agent-kit/issues/new?template=bug.yml).
-- **Not on GitHub:** write to kevan@unykorn.org.
+- **Not on GitHub:** write to support@unykorn.org.
 
 **On-chain feedback (ERC-8004), for callers who paid.** The seller is registered as agent #95721 in the ERC-8004 Identity Registry on Base. ERC-8004 keeps feedback in a Reputation Registry contract: a wallet records feedback about an agent by calling `giveFeedback` from that wallet, and the standard does not allow the agent's owner or its operators to submit it. [This page](https://twin.unykorn.org/agents/genesis402/feedback) gives the contract address and the parameters for agent #95721; it does not connect to your wallet and sends nothing. The score is yours to choose, and you pay the network fee for that transaction yourself. What is recorded on-chain for this agent can be read at [/agents/genesis402/reputation](https://twin.unykorn.org/agents/genesis402/reputation). The standard: [EIP-8004](https://eips.ethereum.org/EIPS/eip-8004).
 
@@ -207,7 +221,8 @@ x402 v2 `exact` scheme and MPP `usdc`/`charge` (EIP-3009 authorization), on USDC
 
 <p align="center">
   <img src="assets/unykorn-crest.svg" width="44" alt="UnyKorn"><br>
-  <b>Built by <a href="https://unykorn.ai">UnyKorn LLC</a></b> · Wyoming<br>
+  <b>Built and operated by <a href="https://unykorn.ai">UnyKorn LLC</a></b> · Wyoming<br>
+  <sub>Official MCP: <a href="https://twin.unykorn.org/mcp">twin.unykorn.org/mcp</a> · Audit: <a href="https://audit.genesis402.com">audit.genesis402.com</a> · Support: <a href="mailto:support@unykorn.org">support@unykorn.org</a></sub><br>
   <sub>MIT license. Risk and sanctions outputs are heuristic signals from public data, not KYC or a compliance determination. Not financial, legal or tax advice.</sub><br>
   <sub>UnyKorn LLC is a technology and administration service provider. It is not a bank, broker-dealer, exchange, custodian, trustee, transfer agent, money transmitter or issuer.</sub>
 </p>
