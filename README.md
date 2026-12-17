@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/genesis402-banner.png" alt="Genesis402 by UnyKorn LLC: pay-per-call APIs for AI agents" width="100%">
+  <img src="assets/social-preview.png" alt="genesis402-agent-kit by UnyKorn: MCP server and agent kit for pay-per-call APIs over x402 and MPP, settled in USDC" width="100%">
 </p>
 
 <p align="center">
