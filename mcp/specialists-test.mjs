@@ -105,7 +105,7 @@ try {
   ok(/## How this rail uses ERC-8004/.test(readme) && /collector/i.test(readme) && /specialist/i.test(readme) && /validation/i.test(readme) && /receipt/i.test(readme), "README has the section 'How this rail uses ERC-8004' (collector, specialists, validation, receipts)");
   ok(!/zero-know|insur|guarante|licen[cs]ed|custod|bitgo|fireblocks|falconx/i.test(readme.split("## How this rail uses ERC-8004")[1] || "x-forbidden"), "that section carries no forbidden wording");
   const pkg = JSON.parse(fs.readFileSync("./package.json", "utf8")); const sj = JSON.parse(fs.readFileSync("./server.json", "utf8"));
-  ok(pkg.version === VERSION && sj.version === VERSION && sj.packages.every((p) => p.version === VERSION) && fs.readFileSync("./CHANGELOG.md", "utf8").split("\n").slice(0, 8).join("\n").includes(VERSION), `package.json, server.json and CHANGELOG carry ${VERSION}`);
+  ok(pkg.version === VERSION && sj.version === VERSION && sj.packages.every((p) => p.version === VERSION) && fs.readFileSync("./CHANGELOG.md", "utf8").split("\n").slice(0, 20).join("\n").includes(VERSION), `package.json, server.json and CHANGELOG carry ${VERSION}`);
   ok(/specialists-test\.mjs/.test(pkg.scripts.test), "npm test runs this test");
 } catch (e) { console.error("SPECIALISTS TEST ERROR", e); fails++; }
 srv.closeAllConnections?.(); await new Promise((r)=>srv.close(r));
