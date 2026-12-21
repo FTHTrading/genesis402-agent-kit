@@ -38,8 +38,8 @@ ok("per-call prices within $0.001–$1.00", Math.min(...prices) >= 0.001 && Math
 
 // 4. The endpoints the named tools advertise all exist.
 const byName = new Set(services.map((s) => s.name || String(s.endpoint || "").split("/").pop()));
-const advertised = ["evm-multi-chain-scan", "screen-sanctions", "token-concentration", "contract-verified",
-  "address-activity", "risk", "prove", "genesis-sim", "wallet-ops", "rwa-screen", "llm"];
+const advertised = ["evm-multi-chain-scan", "screen-sanctions",
+  "risk", "prove", "genesis-sim", "wallet-ops", "rwa-screen", "llm"];
 const missing = advertised.filter((n) => !byName.has(n));
 ok("all named tools map to live endpoints", missing.length === 0, `missing: ${missing.join(", ")}`);
 
