@@ -226,3 +226,16 @@ x402 v2 `exact` scheme and MPP `usdc`/`charge` (EIP-3009 authorization), on USDC
   <sub>MIT license. Risk and sanctions outputs are heuristic signals from public data, not KYC or a compliance determination. Not financial, legal or tax advice.</sub><br>
   <sub>UnyKorn LLC is a technology and administration service provider. It is not a bank, broker-dealer, exchange, custodian, trustee, transfer agent, money transmitter or issuer.</sub>
 </p>
+
+
+## Hybrid Post-Quantum Payment Receipts (`sha512-mldsa87-ed25519`)
+
+Every paid API call on Genesis402 returns a deterministic payment receipt signed with **Ed25519** (32-byte public key, 64-byte signature; active key ID `g402-key-abd1d4075c8eeded` published at https://twin.unykorn.org/prove/keys).
+
+Paid **x402** calls settling on the **Base, Polygon, and Incentiv** lanes *(note: MPP settlements emit classical `Payment-Receipt` headers, not PQ signatures)* also attach a second **ML-DSA-87 (NIST FIPS 204 Category 5)** post-quantum signature (2,592-byte public key, 4,627-byte signature) under suite `sha512-mldsa87-ed25519` over a 64-byte SHA-512 `attestation_digest`.
+
+- Dual-signed receipt envelope: `https://twin.unykorn.org/receipts/{receipt_id}/pq`
+- Hybrid public keys (offline verification): https://twin.unykorn.org/receipts/pq-keys and https://twin.unykorn.org/prove/keys
+- Free sample receipt: https://twin.unykorn.org/receipts/sample
+- Live dual-signing health: https://twin.unykorn.org/status
+- Full explainer: https://genesis402.com/learn/post-quantum-signed-receipts/
