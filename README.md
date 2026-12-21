@@ -11,6 +11,8 @@
   <a href="https://verifiedx402.com/v/188f6f05c0d0b38789c6053f5ce809fe"><img src="https://verifiedx402.com/badge.svg?url=https%3A%2F%2Ftwin.unykorn.org%2Fchain%2Fgas-price" alt="Verified x402"></a>
   <a href="https://wellknown.network/agents/genesis402-x402-pay-per-call"><img src="https://img.shields.io/badge/Wellknown-verified%20owner-1fbf75" alt="Wellknown Verified"></a>
   <a href="https://twin.unykorn.org/status"><img src="https://img.shields.io/badge/status-live-1fbf75" alt="Live status"></a>
+  <a href="https://agenteconomy.report/s/twin.unykorn.org"><img src="https://agenteconomy.report/s/twin.unykorn.org.svg" alt="Agent Economy Report BBB"></a>
+  <a href="https://agenteconomy.report/s/twin.unykorn.org"><img src="https://agenteconomy.report/s/twin.unykorn.org.rising.svg" alt="Agent Economy Report Rising"></a>
   <a href="https://discord.gg/qqH42PswDd"><img src="https://img.shields.io/badge/discord-join-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
   <img src="https://img.shields.io/badge/license-MIT-6b7280" alt="MIT">
 </p>

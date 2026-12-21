@@ -9,6 +9,8 @@
   <a href="https://github.com/FTHTrading/genesis402-agent-kit/actions/workflows/release-mcp.yml"><img src="https://img.shields.io/badge/provenance-SLSA%20v1%20via%20GitHub%20Actions-1fbf75" alt="SLSA provenance"></a>
   <a href="https://registry.modelcontextprotocol.io/v0/servers?search=genesis402"><img src="https://img.shields.io/badge/MCP%20Registry-io.github.FTHTrading%2Fgenesis402--mcp-0b0d12" alt="MCP Registry"></a>
   <a href="https://glama.ai/mcp/connectors/io.github.FTHTrading/genesis402-mcp"><img src="https://img.shields.io/badge/Glama-connector-0b0d12" alt="Glama"></a>
+  <a href="https://agenteconomy.report/s/twin.unykorn.org"><img src="https://agenteconomy.report/s/twin.unykorn.org.svg" alt="Agent Economy Report BBB"></a>
+  <a href="https://agenteconomy.report/s/twin.unykorn.org"><img src="https://agenteconomy.report/s/twin.unykorn.org.rising.svg" alt="Agent Economy Report Rising"></a>
   <a href="https://github.com/FTHTrading/genesis402-agent-kit/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-6b7280" alt="MIT"></a>
 </p>
 
