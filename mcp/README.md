@@ -198,3 +198,16 @@ This section is a reference example: the pattern is small enough to copy. The fu
 **Receipts, activity and badges.** Every paid call returns a signed receipt, public at https://twin.unykorn.org/receipts (per agent: `/receipts?agent=<id-or-slug>`). Per-agent activity, newest first, is at https://twin.unykorn.org/agents (JSON at /agents.json). Wallets we control are labelled internal and are never counted as outside demand. A capability check re-reads each card's claims every 10 minutes without spending money, and the `?variant=verified` badge is green only when every checkable claim passed recently.
 
 To copy the pattern: one wallet collects; name a seller per product family in the 402 and in the signed receipt; serve cards only for what exists; pin `accepts[]` with a golden test; count per seller from the receipts ledger so the collector's figure is the sum and nothing is counted twice.
+
+
+## Hybrid Post-Quantum Payment Receipts (`sha512-mldsa87-ed25519`)
+
+Every paid API call on Genesis402 returns a deterministic payment receipt signed with **Ed25519** (32-byte public key, 64-byte signature; active key ID `g402-key-abd1d4075c8eeded` published at https://twin.unykorn.org/prove/keys).
+
+Paid **x402** calls settling on the **Base, Polygon, and Incentiv** lanes *(note: MPP settlements emit classical `Payment-Receipt` headers, not PQ signatures)* also attach a second **ML-DSA-87 (NIST FIPS 204 Category 5)** post-quantum signature (2,592-byte public key, 4,627-byte signature) under suite `sha512-mldsa87-ed25519` over a 64-byte SHA-512 `attestation_digest`.
+
+- Dual-signed receipt envelope: `https://twin.unykorn.org/receipts/{receipt_id}/pq`
+- Hybrid public keys (offline verification): https://twin.unykorn.org/receipts/pq-keys and https://twin.unykorn.org/prove/keys
+- Free sample receipt: https://twin.unykorn.org/receipts/sample
+- Live dual-signing health: https://twin.unykorn.org/status
+- Full explainer: https://genesis402.com/learn/post-quantum-signed-receipts/
