@@ -46,9 +46,11 @@ const account = privateKeyToAccount(process.env.PAYER_KEY);
 const client = x402Client.fromConfig({ schemes: [{ network: BASE, client: new ExactEvmScheme(account) }], spendControls: { maxAmountPerPayment: `$${MAX_USD}` } });
 const signature = new x402HTTPClient(client).encodePaymentSignatureHeader(await client.createPaymentPayload({ ...challenge, accepts: [lane] }));
 const res = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(50_000), headers: { ...init.headers, ...signature } }).catch(() => null);
-if (!res) { console.error("No answer after the payment was sent. It may already have been taken: do not pay again."); process.exit(1); }
-const answer = await res.text().catch(() => "");
-try { const pr = res.headers.get("payment-response"); if (pr) console.log("settlement:", decodePaymentResponseHeader(pr)); } catch { console.log("settlement: unreadable"); }
-if (!res.ok) console.error(`HTTP ${res.status} after the payment was sent. It may already have been taken: do not pay again.`);
-console.log(res.status, answer);
-process.exit(res.ok ? 0 : 1);
+process.exitCode = res?.ok ? 0 : 1;
+if (!res) console.error("No answer after the payment was sent. It may already have been taken: do not pay again.");
+else {
+  const answer = await res.text().catch(() => "");
+  try { const pr = res.headers.get("payment-response"); if (pr) console.log("settlement:", decodePaymentResponseHeader(pr)); } catch { console.log("settlement: unreadable"); }
+  if (!res.ok) console.error(`HTTP ${res.status} after the payment was sent. It may already have been taken: do not pay again.`);
+  console.log(res.status, answer);
+}

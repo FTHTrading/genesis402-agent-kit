@@ -50,9 +50,11 @@ if (process.env.RAIL === "xrpl") {
   res = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(50_000), headers: { ...init.headers, ...signature } }).catch(() => null);
 }
 // 3. Verified result (includes a receipt id you can look up at /receipts/{id}).
-if (!res) { console.error("No answer after the payment was sent. It may already have been taken: do not pay again."); process.exit(1); }
-const answer = await res.text().catch(() => "");
-try { const pr = res.headers.get("payment-response"); if (pr) console.log("settlement:", decodePaymentResponseHeader(pr)); } catch { console.log("settlement: unreadable"); }
-if (!res.ok) console.error(`HTTP ${res.status} after the payment was sent. It may already have been taken: do not pay again.`);
-console.log(res.status, answer);
-process.exit(res.ok ? 0 : 1);
+process.exitCode = res?.ok ? 0 : 1;
+if (!res) console.error("No answer after the payment was sent. It may already have been taken: do not pay again.");
+else {
+  const answer = await res.text().catch(() => "");
+  try { const pr = res.headers.get("payment-response"); if (pr) console.log("settlement:", decodePaymentResponseHeader(pr)); } catch { console.log("settlement: unreadable"); }
+  if (!res.ok) console.error(`HTTP ${res.status} after the payment was sent. It may already have been taken: do not pay again.`);
+  console.log(res.status, answer);
+}
