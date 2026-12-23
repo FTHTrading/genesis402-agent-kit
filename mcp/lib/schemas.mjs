@@ -28,7 +28,7 @@ export const PAID_OUTPUT = {
   ...SELLER_FIELDS,
   mode: z.enum(["QUOTE_ONLY", "PAID", "FREE"]).describe("QUOTE_ONLY: price quote only, nothing signed or charged. PAID: the call was paid and result holds the data. FREE: the endpoint answered without payment."),
   paid: z.boolean().describe("true only when a payment was settled for this call."),
-  price: QUOTE.nullable().optional().describe("The Base USDC quote. Present on QUOTE_ONLY and on PAID calls made by a local payer; null when the rail offered no Base USDC lane or the caller signed the payment."),
+  price: QUOTE.nullable().optional().describe("The Base USDC quote. Present on QUOTE_ONLY and PAID calls; null when the rail offered no Base USDC lane."),
   resource: z.string().optional().describe("QUOTE_ONLY: the full URL of the paid resource."),
   also_accepted_networks: z.array(z.string()).optional().describe("QUOTE_ONLY: every network the 402 challenge accepts."),
   what_you_get: z.string().optional().describe("QUOTE_ONLY: the rail's description of what the payment buys."),

@@ -35,11 +35,15 @@ const PACKAGE_SELLER = {
   card: "https://twin.unykorn.org/.well-known/agent-registration.json", receipts: "https://twin.unykorn.org/receipts", storefront: AUDIT_URL, operator: "UnyKorn LLC", support_email: SUPPORT_EMAIL
 };
 let MANIFEST_SELLER = null;
+const SELLER_TEXT = new Set(["agent", "name", "registry", "registry_address", "chain", "pay_to", "card", "specialist", "receipts", "storefront", "operator", "support_email"]);
 const sellerFrom = (s, source) => {
   if (!s || typeof s !== "object" || !Number.isFinite(Number(s.agent_id))) return null;
   const officialCollector = s.agent === "genesis402" || Number(s.agent_id) === COLLECTOR_ID;
+  // Optional fields of the wrong type are dropped: a bad seller block must not turn a paid result into a schema error.
+  const clean = Object.fromEntries(Object.entries(s).filter(([k, v]) => !SELLER_TEXT.has(k) || typeof v === "string"));
+  if (hasId(clean.collector)) clean.collector = Number(clean.collector); else delete clean.collector;
   return {
-    ...s,
+    ...clean,
     agent_id: Number(s.agent_id),
     ...(officialCollector ? { name: BRAND, operator: "UnyKorn LLC", support_email: SUPPORT_EMAIL, storefront: s.storefront || AUDIT_URL } : {}),
     source
@@ -103,8 +107,8 @@ export const catalogSize = () => CATALOG.size;
 const priceOf = (name) => {
   const s = CATALOG.get(name); const p = s && s.price;
   if (p == null) return null;
-  if (typeof p === "string" || typeof p === "number") return Number(p);
-  const v = p.usd ?? p.amount ?? p.value; return v == null ? null : Number(v);
+  const v = typeof p === "object" ? p.usd ?? p.amount ?? p.value : p;
+  return v == null ? null : Number(String(v).replace(/^\$/, ""));
 };
 const priceTag = (name) => { const usd = priceOf(name); return usd == null ? "Paid (price from the live 402 quote)" : `Paid ($${usd} USDC)`; };
 // The real path from the manifest. Many endpoints do not live at "/" + name
@@ -116,21 +120,25 @@ function decodeChallenge(res, body) {
   if (h) { try { return JSON.parse(Buffer.from(h, "base64").toString("utf8")); } catch {} }
   return body && body.accepts ? body : null;
 }
+const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 const isBaseUsdc = (x) => isObj(x) && x.network === BASE && lc(x.asset) === BASE_USDC;
-// The one lane a Base USDC wallet pays here: scheme exact, plain authorization flow. This is the lane that is quoted AND signed.
+// The server chooses how long a signed payment stays spendable. Accept only a whole number of seconds, at most 10 minutes.
+const MAX_VALID_SECONDS = 600;
+const validSeconds = (n) => Number.isInteger(n) && n > 0 && n <= MAX_VALID_SECONDS;
+// The one lane a Base USDC wallet pays here: scheme exact, plain EIP-3009 authorization flow. This is the lane that is quoted AND signed.
 function payableLane(challenge) {
   const lanes = Array.isArray(challenge?.accepts) ? challenge.accepts : [];
-  return lanes.find((x) => isBaseUsdc(x) && x.scheme === "exact" && (x.extra?.paymentFlow ?? "authorization") === "authorization" && parseAtomic(x.amount) !== null && x.payTo) || null;
+  return lanes.find((x) => isBaseUsdc(x) && x.scheme === "exact" && (x.extra?.paymentFlow ?? "authorization") === "authorization" && (x.extra?.assetTransferMethod ?? "eip3009") === "eip3009" && validSeconds(x.maxTimeoutSeconds) && parseAtomic(x.amount) !== null && ADDRESS_RE.test(x.payTo)) || null;
 }
 function baseQuote(challenge) {
   const a = payableLane(challenge) || (Array.isArray(challenge?.accepts) ? challenge.accepts : []).find(isBaseUsdc);
-  if (!a) return null;
-  const atomic = BigInt(a.amount ?? a.maxAmountRequired);
+  const atomic = a ? parseAtomic(a.amount ?? a.maxAmountRequired) : null;
+  if (atomic === null || typeof a.payTo !== "string") return null;
   return { atomic: atomic.toString(), usd: Number(atomic) / 1e6, payTo: a.payTo, network: a.network };
 }
-async function preValidate(name, params) {
+async function preValidate(name, params, signal) {
   try {
-    const r = await fetch(ORIGIN + "/__validate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, params: params || {} }) });
+    const r = await fetch(ORIGIN + "/__validate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, params: params || {} }), signal });
     if (!r.ok) return null;
     const j = await r.json();
     return j.checked === true && j.valid === false ? j : null;
@@ -202,25 +210,38 @@ function checkSignedPayment(header, challenge) {
   return { ok: true, lane: matchedLane, atomic: quotedAtomic.toString() };
 }
 
-function hasMovementEvidence(body, settlement) {
-  if (settlement && (settlement.transaction || settlement.tx_hash || settlement.success === true)) return true;
-  if (!isObj(body)) return false;
-  return Boolean(body.owed_ticket || body.settle_ticket || body.tx_hash || body.transaction || body.already_delivered);
+// Anything in an error body that says money moved, or might have: a transaction, an owed or settle ticket, "paid".
+const MOVED_RE = /"(?:owed\w*|settle_ticket|already_delivered|\w*tx_?hash|transaction(?:_?hash)?)":(?!null|false|""|0[,}])|"paid":(?!null|false|"")/i;
+// After a payment was sent, only a plain 402 refusal with no sign of movement counts as "not paid". Everything else is unknown.
+function plainlyRefused(res, body, rawSettlement, settlement) {
+  if (res.status !== 402 || (body && MOVED_RE.test(JSON.stringify(body)))) return false;
+  if (!rawSettlement) return true;
+  return !!settlement && settlement.success === false && !settlement.transaction && !settlement.tx_hash && !/time|confirm|pending|unknown|broadcast|submit/i.test(`${settlement.errorReason ?? ""} ${settlement.errorMessage ?? ""}`);
 }
 
 const MAYBE_PAID = "Your payment may already have been taken. Do not pay again.";
-// Send one signed payment, once, and report what is known about it. The server's body never overrides the paid status.
-async function sendPaid(url, init, header, quote, challenge) {
+const CALL_MS = 50_000; // MCP clients give up after 60 s by default; answer before that, so the paid status is never lost
+const QUOTE_MS = 20_000;
+// A signature is spendable until it expires, so it is never printed, even when the server echoes it back.
+function redactor(header) {
+  const p = decodePaymentHeader(header);
+  const sigs = [header, p?.payload?.signature, p?.signature].filter((x) => typeof x === "string" && x.length > 20);
+  return (v) => { let t = JSON.stringify(v ?? null); for (const x of sigs) t = t.replace(new RegExp(x.replace(/[^A-Za-z0-9]/g, "\\$&"), "gi"), "[signature removed]"); return JSON.parse(t); };
+}
+// Send one signed payment and report what is known about it. The server's body never overrides the paid status.
+async function sendPaid(url, init, header, quote, challenge, deadline) {
+  const redact = redactor(header);
+  const signal = AbortSignal.timeout(Math.max(1000, deadline - Date.now()));
   let res;
-  try { res = await fetch(url, { ...init, redirect: "error", headers: { ...init.headers, "PAYMENT-SIGNATURE": header } }); }
-  catch (e) { return fail({ error: "no_answer_after_payment", detail: String(e?.message || e).slice(0, 300), quote, paid: "unknown", message: MAYBE_PAID }); }
-  const body = await res.json().catch(() => null);
+  try { res = await fetch(url, { ...init, redirect: "error", signal, headers: { ...init.headers, "PAYMENT-SIGNATURE": header } }); }
+  catch { return fail({ error: "no_answer_after_payment", quote, paid: "unknown", message: MAYBE_PAID }); }
+  const body = redact(await res.json().catch(() => null));
   let settlement = null; const pr = res.headers.get("payment-response") || res.headers.get("x-payment-response");
-  if (pr) { try { settlement = decodePaymentResponseHeader(pr); } catch {} }
-  if (res.ok) return ok(withSeller({ mode: "PAID", paid: true, price: quote, settlement, result: body }, challenge));
-  const info = isObj(body) ? body : {};
-  if (hasMovementEvidence(body, settlement)) return fail({ ...info, status: res.status, quote, settlement, paid: "unknown", message: MAYBE_PAID });
-  return fail({ ...info, status: res.status, paid: false });
+  if (pr) { try { settlement = redact(decodePaymentResponseHeader(pr)); } catch {} }
+  if (res.ok && settlement?.success !== false) return ok(withSeller({ mode: "PAID", paid: true, price: quote, settlement, result: body }, challenge));
+  const info = res.ok ? { error: "settlement_not_confirmed", result: body } : isObj(body) ? body : {};
+  if (plainlyRefused(res, body, pr, settlement)) return fail({ ...info, status: res.status, paid: false, note: "The seller refused this payment and reported no charge. The signature it holds stays usable until it expires." });
+  return fail({ ...info, status: res.status, quote, settlement, paid: "unknown", message: MAYBE_PAID });
 }
 
 // payer: { signPayment, maxUsd } for the local stdio server with its own key, or null.
@@ -228,8 +249,9 @@ async function sendPaid(url, init, header, quote, challenge) {
 async function callPaid(name, params, payer, paymentSignature) {
   const url = ORIGIN + pathOf(name);
   const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ params }) };
-  const invalid = await preValidate(name, params);
-  if (invalid) return fail({ error: "invalid_input", endpoint: name, message: invalid.message, checked_by: "free /__validate - nothing was charged and no quote was requested" });
+  const deadline = Date.now() + CALL_MS, quoteSignal = AbortSignal.timeout(QUOTE_MS);
+  const invalid = await preValidate(name, params, quoteSignal);
+  if (invalid) return fail({ error: "invalid_input", paid: false, endpoint: name, message: invalid.message, checked_by: "free /__validate - nothing was charged and no quote was requested" });
 
   if (paymentSignature !== undefined) {
     if (typeof paymentSignature !== "string" || !paymentSignature.trim() || /^Payment\s/i.test(paymentSignature.trim())) {
@@ -248,9 +270,11 @@ async function callPaid(name, params, payer, paymentSignature) {
     }
   }
 
-  const probe = await fetch(url, { ...init, redirect: "error" });
+  let probe;
+  try { probe = await fetch(url, { ...init, redirect: "error", signal: quoteSignal }); }
+  catch { return fail({ error: "no_quote", paid: false, message: "the price could not be read; no payment was sent on this call" }); }
   const probeBody = await probe.json().catch(() => null);
-  if (probe.status !== 402) return probe.ok ? ok(withSeller({ mode: "FREE", paid: false, result: probeBody }, routeSeller(name))) : fail({ status: probe.status, ...probeBody });
+  if (probe.status !== 402) return probe.ok ? ok(withSeller({ mode: "FREE", paid: false, result: probeBody }, routeSeller(name))) : fail({ ...(isObj(probeBody) ? probeBody : {}), status: probe.status, paid: false });
   const challenge = decodeChallenge(probe, probeBody);
   const quote = baseQuote(challenge);
 
@@ -264,14 +288,17 @@ async function callPaid(name, params, payer, paymentSignature) {
         quote
       });
     }
-    return sendPaid(url, init, paymentSignature.trim(), quote, challenge);
+    const given = paymentSignature.trim();
+    // A payment passed as plain JSON is re-encoded, so it is always a valid header value.
+    const header = given.startsWith("{") ? Buffer.from(JSON.stringify(decodePaymentHeader(given))).toString("base64") : given;
+    return sendPaid(url, init, header, quote, challenge, deadline);
   }
 
   if (!payer) {
     return ok(withSeller({
       mode: "QUOTE_ONLY", paid: false, resource: url, price: quote,
-      also_accepted_networks: (challenge?.accepts || []).map((a) => a.network),
-      what_you_get: challenge?.resource?.description || challenge?.resource?.what_you_get,
+      also_accepted_networks: (Array.isArray(challenge?.accepts) ? challenge.accepts : []).map((a) => a?.network).filter((n) => typeof n === "string"),
+      what_you_get: [challenge?.resource?.description, challenge?.resource?.what_you_get].find((x) => typeof x === "string" && x),
       payment_required_b64: probe.headers.get("payment-required") || null,
       how_to_pay: "Sign an x402 v2 payment for this quote with your own wallet (e.g. @x402/fetch, Coinbase AgentKit/CDP wallet) and call this tool again with payment_signature=<the PAYMENT-SIGNATURE header value>. Browse all endpoints at https://twin.unykorn.org/catalog or call " + url + " directly over HTTP with any x402 client. This server never holds your keys."
     }, challenge));
@@ -279,17 +306,21 @@ async function callPaid(name, params, payer, paymentSignature) {
   const lane = payableLane(challenge);
   if (!lane) return fail({ error: "no_base_usdc_lane", paid: false });
   if (quote.usd > payer.maxUsd) return fail({ error: "price_above_cap", paid: false, quote, cap_usd: payer.maxUsd });
-  // The listed price is an upper bound. The manifest may be 10 minutes old, so read it again before refusing.
-  const aboveList = () => { const p = priceOf(name); return p !== null && Number.isFinite(p) && quote.usd > p + 1e-9; };
-  if (aboveList()) await loadCatalog(true);
+  // The listed price is an upper bound, so a price that is missing or unreadable is refused too. The manifest may be 10 minutes old: read it again before refusing.
+  const listed = () => { const p = priceOf(name); return p !== null && Number.isFinite(p); };
+  const aboveList = () => quote.usd > priceOf(name) + 1e-9;
+  if (!listed() || aboveList()) await loadCatalog(true);
+  if (!listed()) return fail({ error: "no_listed_price", paid: false, quote, message: "the live manifest lists no readable price for this endpoint; nothing was signed" });
   if (aboveList()) return fail({ error: "price_above_listed", paid: false, quote, listed_usd: priceOf(name), message: "the quote is higher than the listed price; nothing was signed" });
   // Sign the quoted lane itself. The rail is not asked for a second 402, so no other lane, price or payee can be signed.
   let header;
   try {
     header = await payer.signPayment(challenge, lane);
     if (!checkSignedPayment(header, { accepts: [lane] }).ok) throw new Error("the signed payment does not match the quote");
+    const until = Number(decodePaymentHeader(header)?.payload?.authorization?.validBefore);
+    if (!(until <= Date.now() / 1000 + MAX_VALID_SECONDS + 60)) throw new Error("the signed payment would stay valid for too long");
   } catch (e) { return fail({ error: "payment_not_made", paid: false, message: String(e?.message || e).slice(0, 300), quote, cap_usd: payer.maxUsd }); }
-  return sendPaid(url, init, header, quote, challenge);
+  return sendPaid(url, init, header, quote, challenge, deadline);
 }
 
 /** Optional local EIP-3009 Base USDC payer; quote-only unless GENESIS402_LIVE=1 and GENESIS402_PAYER_KEY are set. */
@@ -318,6 +349,7 @@ import { PAID_OUTPUT, CATALOG_OUTPUT, RECEIPT_OUTPUT, PAY_FLOW, PAY_ARG, INSTRUC
 import { NAMED, TITLES } from "./lib/named-tools.mjs";
 
 export async function createServer({ payer = null, hosted = false } = {}) {
+  if (payer && typeof payer.signPayment !== "function") throw new TypeError("payer.signPayment(challenge, lane) is required since 0.4.2; payer.paidFetch is no longer supported");
   await loadCatalog();
   const server = new McpServer({ name: SERVER_NAME, title: BRAND, version: VERSION }, { instructions: INSTRUCTIONS });
   const ro = { readOnlyHint: true, openWorldHint: true };

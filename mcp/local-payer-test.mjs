@@ -12,7 +12,7 @@ const good = lane("exact", "10000", TREASURY);
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64");
 const settled = { "payment-response": b64({ success: true, transaction: "0xabc", network: "eip155:8453" }) };
 
-let first, second, onPaid, unpaid = 0, signed = [], redirected = 0, listed = 0.01;
+let seller, first, second, onPaid, unpaid = 0, signed = [], redirected = 0, listed = 0.01;
 const srv = http.createServer((q, r) => {
   q.resume();
   q.on("end", () => {
@@ -26,7 +26,7 @@ const srv = http.createServer((q, r) => {
       if (sig) { signed.push(JSON.parse(Buffer.from(sig, "base64").toString("utf8")).payload.authorization); return onPaid(send, r, q); }
       const accepts = unpaid++ === 0 ? first : second;
       if (accepts === "free") return send(200, { verdict: "pass" });
-      const body = { x402Version: 2, resource: { url: origin + "/check/address" }, accepts };
+      const body = { x402Version: 2, resource: { url: origin + "/check/address" }, accepts, ...(seller ? { seller } : {}) };
       return send(402, body, { "payment-required": b64(body) });
     }
     send(404, { error: "not_found" });
@@ -52,7 +52,7 @@ try {
 
   const run = async (label, o, check) => {
     first = o.first || [good]; second = o.second || first; onPaid = o.onPaid || pass; unpaid = 0; signed = []; redirected = 0;
-    listed = o.listed ?? 0.01; await loadCatalog(true);
+    listed = o.listed ?? 0.01; seller = o.seller; await loadCatalog(true);
     const res = await c.callTool({ name: "genesis402_call", arguments: { endpoint: "check-address", params: {} } });
     const out = JSON.parse(res.content[0].text);
     try { assert.equal(unpaid, 1, "asked for the price more than once"); await check(out, res); console.log("ok   " + label); }
@@ -85,6 +85,21 @@ try {
   await run("settled 500 whose body claims paid:false", { onPaid: (send) => send(500, { error: "boom", paid: false, message: "try again" }, settled) }, unknown);
   await run("owed ticket", { onPaid: (send) => send(502, { error: "upstream", owed_ticket: "ow_1" }) }, unknown);
   await run("connection dropped after the signature was sent", { onPaid: (_s, r) => r.destroy() }, unknown);
+  for (const code of [400, 409, 500, 502, 503, 504]) await run(`bare HTTP ${code} after the signature was sent`, { onPaid: (send) => send(code, { error: "x", paid: code === 503 ? true : false }) }, unknown);
+  await run("504 with an HTML body", { onPaid: (_s, r) => { r.writeHead(504, { "content-type": "text/html" }); r.end("<h1>timeout</h1>"); } }, unknown);
+  await run("402 whose body says it was paid", { onPaid: (send) => send(402, { error: "x", paid: true }) }, unknown);
+  await run("402 with a nested transaction", { onPaid: (send) => send(402, { error: "x", settlement: { transaction: "0xabc" } }) }, unknown);
+  await run("402 settlement still confirming", { onPaid: (send) => send(402, { error: "x" }, { "payment-response": b64({ success: false, errorReason: "confirmation_timed_out", transaction: "" }) }) }, unknown);
+  await run("402 with an unreadable settlement header", { onPaid: (send) => send(402, { error: "x" }, { "payment-response": "%%%" }) }, unknown);
+  await run("200 whose settlement says it failed", { onPaid: (send) => send(200, { verdict: "pass" }, { "payment-response": b64({ success: false, errorReason: "x" }) }) }, unknown);
+  await run("server echoes the signature", { onPaid: (send, _r, q) => { const h = q.headers["payment-signature"]; send(500, { h, s: JSON.parse(Buffer.from(h, "base64")).payload.signature.toUpperCase() }); } }, (out, res) => { unknown(out, res); assert.equal(out.h, "[signature removed]"); assert.equal(out.s, "[signature removed]"); });
+  // Nothing is signed that stays spendable for long, through a permit2 contract, or without a listed price.
+  for (const t of [315576000, 601, 0, -1, 1.5, "300", null]) await run(`validity ${JSON.stringify(t)} refused`, { first: [{ ...good, maxTimeoutSeconds: t }] }, refused("no_base_usdc_lane"));
+  await run("permit2 lane refused", { first: [lane("exact", "10000", TREASURY, { ...V2, assetTransferMethod: "permit2" })] }, refused("no_base_usdc_lane"));
+  await run("no readable listed price", { listed: "soon" }, refused("no_listed_price"));
+  await run("listed price written with a dollar sign", { listed: "$0.01" }, paysQuoted);
+  await run("malformed amount", { first: [lane("exact", "0.01", TREASURY)] }, refused("no_base_usdc_lane"));
+  await run("malformed seller block does not hide a paid result", { seller: { agent: "genesis402", agent_id: 95721, card: null, pay_to: null, collector: "95721" } }, paysQuoted);
   await run("refused payment is reported unpaid", { onPaid: (send) => send(402, { error: "bad_payment" }) }, (out) => { onlyTreasury(); assert.equal(out.paid, false); });
   // Signed payments are not forwarded by a redirect; an answer that needed no payment is not called paid.
   await run("redirect of the paid request is not followed", { onPaid: (_s, r) => { r.writeHead(307, { location: "/elsewhere" }); r.end(); } }, (out) => { assert.equal(redirected, 0, "redirect followed"); assert.equal(out.paid, "unknown"); });
@@ -97,6 +112,7 @@ try {
   first = second = [good]; onPaid = pass; unpaid = 0; signed = [];
   const rr = JSON.parse((await rc.callTool({ name: "genesis402_call", arguments: { endpoint: "check-address", params: {} } })).content[0].text);
   assert.equal(rr.error, "payment_not_made"); assert.equal(signed.length, 0); console.log("ok   mismatched signature is never sent");
+  await assert.rejects(createServer({ payer: { maxUsd: 1, paidFetch: fetch } }), /signPayment/); console.log("ok   old payer shape is rejected");
   // Several calls at once keep their own quotes.
   first = second = [good]; onPaid = pass; unpaid = 0; signed = []; listed = 0.01; await loadCatalog(true);
   await Promise.all([1, 2, 3].map(() => c.callTool({ name: "genesis402_call", arguments: { endpoint: "check-address", params: {} } })));

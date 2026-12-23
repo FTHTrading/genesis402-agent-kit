@@ -15,7 +15,7 @@ Please do not open a public issue for security reports. Reports are acknowledged
 
 ## What this client guarantees
 - Quote-only by default: nothing is signed or paid unless `GENESIS402_LIVE=1` and `GENESIS402_PAYER_KEY` are set; any quote above `GENESIS402_MAX_USD` (default $0.25) is refused, both against the quote and again by the x402 client when it signs; an invalid cap keeps the server quote-only.
-- The local payer signs only the quoted amount to the quoted payee (0.4.2 and later), and refuses a quote above the listed price.
+- The local payer signs only the quoted amount to the quoted payee (0.4.2 and later), refuses a quote above the listed price, and signs nothing that stays valid for more than 10 minutes.
 - The hosted endpoint holds no keys; payments are signed by the caller's own wallet.
 - Releases are built on GitHub Actions and published with SLSA provenance through npm's trusted publisher; no long-lived npm token exists.
 

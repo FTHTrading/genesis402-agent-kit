@@ -7,7 +7,7 @@
 //       -> pays $0.008 from that Base wallet (USDC only, no ETH needed) and prints the result.
 //
 // Output is a heuristic signal from public lists, not a compliance determination.
-import { wrapFetchWithPaymentFromConfig, decodePaymentResponseHeader } from "@x402/fetch";
+import { x402Client, x402HTTPClient, decodePaymentResponseHeader } from "@x402/fetch";
 import { ExactEvmScheme } from "@x402/evm";
 import { privateKeyToAccount } from "viem/accounts";
 
@@ -33,19 +33,22 @@ if (v.checked && !v.valid) { console.error("invalid input, nothing charged:", v.
 const probe = await fetch(url, init);
 if (probe.status !== 402) { console.log(probe.status, await probe.text()); process.exit(probe.ok ? 0 : 1); }
 const challenge = JSON.parse(Buffer.from(probe.headers.get("payment-required"), "base64").toString());
-const lane = challenge.accepts.find((a) => a.network === BASE && a.scheme === "exact" && (a.extra?.paymentFlow ?? "authorization") === "authorization");
+const lane = challenge.accepts.find((a) => a.network === BASE && a.scheme === "exact" && (a.extra?.paymentFlow ?? "authorization") === "authorization" && (a.extra?.assetTransferMethod ?? "eip3009") === "eip3009" && String(a.asset).toLowerCase() === "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913" && Number.isInteger(a.maxTimeoutSeconds) && a.maxTimeoutSeconds > 0 && a.maxTimeoutSeconds <= 600);
 if (!lane) { console.error("no Base USDC price this script can pay"); process.exit(1); }
 const usd = Number(lane.amount ?? lane.maxAmountRequired) / 1e6;
 console.log(`quote: $${usd} USDC on Base -> ${lane.payTo}`);
 if (process.env.LIVE !== "1") { console.log("quote only; set LIVE=1 and PAYER_KEY to pay"); process.exit(0); }
 if (usd > MAX_USD) { console.error(`quote $${usd} is above MAX_USD $${MAX_USD}; not paying`); process.exit(1); }
 
-// 3. Paid: sign an EIP-3009 USDC authorization; the x402 client retries with PAYMENT-SIGNATURE.
+// 3. Paid: sign an EIP-3009 USDC authorization for the quoted lane and send it once.
 const account = privateKeyToAccount(process.env.PAYER_KEY);
-// Pay only what was quoted: the client asks for the price again, so drop any lane that differs from the quote.
-const onlyTheQuote = (_v, lanes) => lanes.filter((l) => JSON.stringify(l) === JSON.stringify(lane));
-const paidFetch = wrapFetchWithPaymentFromConfig(fetch, { schemes: [{ network: BASE, client: new ExactEvmScheme(account) }], policies: [onlyTheQuote], spendControls: { maxAmountPerPayment: `$${MAX_USD}` } });
-const res = await paidFetch(url, init);
-const pr = res.headers.get("payment-response");
-if (pr) console.log("settlement:", decodePaymentResponseHeader(pr));
-console.log(res.status, JSON.stringify(await res.json(), null, 2));
+// Sign exactly the quoted lane and send it once: no second price request, no redirects, an answer within 50 seconds or "unknown".
+const client = x402Client.fromConfig({ schemes: [{ network: BASE, client: new ExactEvmScheme(account) }], spendControls: { maxAmountPerPayment: `$${MAX_USD}` } });
+const signature = new x402HTTPClient(client).encodePaymentSignatureHeader(await client.createPaymentPayload({ ...challenge, accepts: [lane] }));
+const res = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(50_000), headers: { ...init.headers, ...signature } }).catch(() => null);
+if (!res) { console.error("No answer after the payment was sent. It may already have been taken: do not pay again."); process.exit(1); }
+const answer = await res.text().catch(() => "");
+try { const pr = res.headers.get("payment-response"); if (pr) console.log("settlement:", decodePaymentResponseHeader(pr)); } catch { console.log("settlement: unreadable"); }
+if (!res.ok) console.error(`HTTP ${res.status} after the payment was sent. It may already have been taken: do not pay again.`);
+console.log(res.status, answer);
+process.exit(res.ok ? 0 : 1);
