@@ -77,7 +77,9 @@ const routeSeller = (name) => {
 const receiptsUrl = (seller) => seller.receipts || `${ORIGIN}/receipts`;
 const withSeller = (obj, challenge) => { const seller = resolveSeller(challenge); return { ...obj, seller, receipts_url: receiptsUrl(seller) }; };
 
-const text = (obj) => ({ content: [{ type: "text", text: typeof obj === "string" ? obj : JSON.stringify(obj, null, 2) }] });
+// Indentation multiplies the size of deeply nested or very large answers past the client's message limit, so those stay compact.
+const pretty = (obj) => { const flat = JSON.stringify(obj); if (flat.length > 500_000 || /[[{]{50}|(?:\{"[^"]{0,40}":){50}/.test(flat)) return flat; const t = JSON.stringify(obj, null, 2); return t.length > 1_000_000 ? flat : t; };
+const text = (obj) => ({ content: [{ type: "text", text: typeof obj === "string" ? obj : pretty(obj) }] });
 const fail = (obj) => ({ ...text(obj), isError: true });
 // Success results carry the same object twice: as structuredContent (validated
 // against the tool's outputSchema) and as its JSON text for clients that only read text.
@@ -89,9 +91,9 @@ const ok = (obj) => ({ ...text(obj), structuredContent: obj });
 const CATALOG = new Map(); // name -> service entry from /.well-known/x402
 let CATALOG_OK = false;
 let loadedAt = 0;
-let failedAt = 0; // a manifest that just failed is not asked again for 30 s, so a paid call is not kept waiting for it
+let failedAt = 0; // a manifest that just failed is not asked again for 30 s (10 s if none was ever read), so a paid call is not kept waiting for it
 export async function loadCatalog(force) {
-  if (!force && ((CATALOG_OK && Date.now() - loadedAt < 10 * 60 * 1000) || Date.now() - failedAt < 30_000)) return;
+  if (!force && ((CATALOG_OK && Date.now() - loadedAt < 10 * 60 * 1000) || Date.now() - failedAt < (CATALOG_OK ? 30_000 : 10_000))) return;
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 8000);
   try {
@@ -212,16 +214,19 @@ function checkSignedPayment(header, challenge) {
 }
 
 // Anything in an error body that says money moved, or might have: a transaction, an owed or settle ticket, "paid".
-const MOVED_RE = /"(?:owed\w*|settle_ticket|already_delivered|\w*tx_?hash|transaction(?:_?hash)?)":(?!null|false|""|0[,}])|"paid":(?!null|false|"")/i;
+const MOVED_RE = /"(?:owed\w*|settle_ticket|already_delivered|\w*tx_?hash|transaction(?:_?hash)?)":(?!null|false|""|0[,}])|"txid":(?!null|"")|"(?:paid|settled|charged)":(?!null|false|"")|"status":"(?:settled|paid|confirmed)"/i;
 // After a payment was sent, "not paid" needs proof: a complete 402 answer whose reason is on this list. Anything else is unknown,
 // because a 402 is also what a seller sends for a payment that was already used or is still settling.
 const REFUSALS = new Set(["settlement_failed", "payment_not_acceptable", "insufficient_funds", "insufficient_balance", "invalid_exact_evm_insufficient_balance", "invalid_exact_evm_signature", "invalid_exact_evm_payload_signature", "invalid_signature"]);
-const SPENT_RE = /used|spent|already|pending|time|confirm|unresolved|submit|broadcast|unknown|duplicate|nonce/i;
-function plainlyRefused(res, body, rawSettlement, settlement) {
+const SPENT_RE = /used|spent|already|pending|time|confirm|unresolved|submit|broadcast|unknown|duplicate|nonce|cdp_(?!verify_rejected)/i;
+const USED_RE = /already|timed? ?out|pending|could not confirm/i; // for free-text messages, where "was not settled" is an honest refusal
+function plainlyRefused(res, body, rawSettlement, settlement, network) {
   if (res.status !== 402 || !isObj(body) || MOVED_RE.test(JSON.stringify(body)) || (rawSettlement && settlement?.success !== false)) return false;
   if (settlement && (settlement.transaction || settlement.tx_hash)) return false;
   const codes = [body.error, settlement?.errorReason].filter((x) => x !== undefined && x !== null && x !== "");
-  if (SPENT_RE.test(JSON.stringify([codes, body.reason, body.detail, body.settled, body.status, settlement?.errorMessage]))) return false;
+  if (SPENT_RE.test(JSON.stringify([codes, body.reason, body.detail, body.status, body.invalidReason, decodeChallenge(res, null)?.error, settlement?.errorMessage])) || USED_RE.test(String(body.message ?? ""))) return false;
+  // Off Base, the rail also says "settlement_failed" when it lost contact while settling, so there it proves nothing.
+  if (network !== BASE && codes.includes("settlement_failed")) return false;
   if (codes.length) return codes.every((c) => REFUSALS.has(c) || (Array.isArray(body.accepts) && /^payment[ _-]required$/i.test(c)));
   return Array.isArray(body.accepts); // a fresh price quote: the payment was not accepted
 }
@@ -249,7 +254,7 @@ async function sendPaid(url, init, header, quote, challenge, deadline) {
     if (pr) { try { settlement = redact(decodePaymentResponseHeader(pr)); } catch {} }
     if (res.ok && settlement?.success !== false) return ok(withSeller({ mode: "PAID", paid: true, price: quote, settlement, result: body }, challenge));
     const info = res.ok ? { error: "settlement_not_confirmed", result: body } : isObj(body) ? body : {};
-    if (plainlyRefused(res, body, pr, settlement)) return fail({ ...info, status: res.status, paid: false, note: "The seller refused this payment and reported no charge. The signature it holds stays usable until it expires." });
+    if (plainlyRefused(res, body, pr, settlement, quote?.network)) return fail({ ...info, status: res.status, paid: false, note: "The seller refused this payment and reported no charge. The signature it holds stays usable until it expires." });
     return fail({ ...info, status: res.status, quote, settlement, paid: "unknown", message: MAYBE_PAID });
   } catch { return fail({ error: "unreadable_answer_after_payment", status: res.status, quote, paid: "unknown", message: MAYBE_PAID }); }
 }
