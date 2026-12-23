@@ -23,10 +23,13 @@ export declare function loadCatalog(force?: boolean): Promise<void>;
 /** Number of endpoints currently in the catalog (0 until the first successful load). */
 export declare const catalogSize: () => number;
 
-/** A payer: a fetch wrapped with x402 payment plus the per-call USD cap it enforces. */
+/** A payer: signs exactly the quoted payment, plus the per-call USD cap it enforces. */
 export interface Payer {
-  /** fetch that settles 402 challenges with the configured wallet. */
-  paidFetch: typeof fetch;
+  /**
+   * Sign one x402 v2 payment for `lane`, the entry of `challenge.accepts` that was quoted, and return the
+   * PAYMENT-SIGNATURE header value. A signature for any other amount or payee is refused and never sent.
+   */
+  signPayment: (challenge: unknown, lane: unknown) => Promise<string>;
   /** Hard cap per call in USD; quotes above it are refused, never paid. */
   maxUsd: number;
 }

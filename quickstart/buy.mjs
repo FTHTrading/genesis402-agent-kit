@@ -17,7 +17,7 @@ const MAX_ATOMIC = BigInt(process.env.MAX_ATOMIC || "250000"); // $0.25
 const probe = await fetch(url, init);
 if (probe.status !== 402) { console.log(probe.status, await probe.text()); process.exit(probe.ok ? 0 : 1); }
 const challenge = JSON.parse(Buffer.from(probe.headers.get("payment-required"), "base64").toString());
-const base = challenge.accepts.find((a) => a.network === "eip155:8453");
+const base = challenge.accepts.find((a) => a.network === "eip155:8453" && a.scheme === "exact" && (a.extra?.paymentFlow ?? "authorization") === "authorization");
 const xrp = challenge.accepts.find((a) => a.network === "xrpl:mainnet");
 console.log("402 challenge:", { base: base && `${Number(base.amount) / 1e6} USDC -> ${base.payTo}`, xrpl: xrp && `${xrp.price} XRP -> ${xrp.payTo}` });
 if (process.env.LIVE !== "1") { console.log("Quote only. Set LIVE=1 plus PAYER_KEY (Base) or XRPL_SEED with RAIL=xrpl to pay."); process.exit(0); }
@@ -40,9 +40,12 @@ if (process.env.RAIL === "xrpl") {
   res = await fetch(url, { ...init, headers: { ...init.headers, "X-PAYMENT": JSON.stringify({ network: "xrpl:mainnet", txHash, nonce: xrp.extra.nonce }) } });
 } else {
   // 2b. Base: sign an EIP-3009 transferWithAuthorization; the standard x402 client builds PAYMENT-SIGNATURE and retries.
+  if (!base) throw new Error("no Base USDC price this script can pay");
   if (BigInt(base.amount) > MAX_ATOMIC) throw new Error(`price ${base.amount} above cap ${MAX_ATOMIC}`);
   const account = privateKeyToAccount(process.env.PAYER_KEY);
-  const paidFetch = wrapFetchWithPaymentFromConfig(fetch, { schemes: [{ network: "eip155:8453", client: new ExactEvmScheme(account) }], spendControls: { maxAmountPerPayment: `$${Number(MAX_ATOMIC) / 1e6}` } });
+  // Pay only what was quoted: the client asks for the price again, so drop any lane that differs from the quote.
+  const onlyTheQuote = (_v, lanes) => lanes.filter((l) => JSON.stringify(l) === JSON.stringify(base));
+  const paidFetch = wrapFetchWithPaymentFromConfig(fetch, { schemes: [{ network: "eip155:8453", client: new ExactEvmScheme(account) }], policies: [onlyTheQuote], spendControls: { maxAmountPerPayment: `$${Number(MAX_ATOMIC) / 1e6}` } });
   res = await paidFetch(url, init);
   const pr = res.headers.get("payment-response");
   if (pr) console.log("settlement:", decodePaymentResponseHeader(pr));

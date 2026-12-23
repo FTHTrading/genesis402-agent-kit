@@ -2,6 +2,15 @@
 
 All notable changes to `genesis402-mcp`. Dates are UTC. Releases are built and signed on GitHub Actions (SLSA provenance) and published to npm and the MCP Registry by `.github/workflows/release-mcp.yml`.
 
+## 0.4.2 - unreleased
+Security release for the local payer (`GENESIS402_LIVE=1` with `GENESIS402_PAYER_KEY`). Quote-only use and the hosted endpoint sign nothing and were not exposed to the first two issues. Reported by cezo484.
+- The local payer signs exactly the lane it quoted. Before, it asked for the price a second time and could sign a different amount or payee from that second answer, up to `GENESIS402_MAX_USD`, while reporting the first quote. It no longer asks twice.
+- A quote above the price listed in the live manifest is refused (`price_above_listed`), and so is a 402 with no Base USDC lane this wallet can sign.
+- A payment that may have settled is reported as `paid: "unknown"` with "Do not pay again": an error response that carries settlement evidence, or no answer after the signed payment was sent. The server's response body can no longer override the paid status, on the local and the caller-signed path.
+- A signed payment is never forwarded by a redirect.
+- `Payer` (custom payers passed to `createServer`) now provides `signPayment(challenge, lane)` instead of `paidFetch`. A payer without it pays nothing.
+- New offline test `local-payer-test.mjs`, added to `npm test`. The `quickstart/` scripts now pay only the quoted lane.
+
 ## Unreleased
 - Standardized the package, registry, runtime handshake, README, security, and directory-facing metadata on **Genesis402 by UnyKorn LLC**.
 - Added canonical MCP (`https://twin.unykorn.org/mcp`), audit (`https://audit.genesis402.com`), and support (`support@unykorn.org`) identifiers plus explicit collision guidance for Glama, LobeHub, Smithery, and other directory consumers.

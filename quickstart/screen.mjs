@@ -33,7 +33,8 @@ if (v.checked && !v.valid) { console.error("invalid input, nothing charged:", v.
 const probe = await fetch(url, init);
 if (probe.status !== 402) { console.log(probe.status, await probe.text()); process.exit(probe.ok ? 0 : 1); }
 const challenge = JSON.parse(Buffer.from(probe.headers.get("payment-required"), "base64").toString());
-const lane = challenge.accepts.find((a) => a.network === BASE);
+const lane = challenge.accepts.find((a) => a.network === BASE && a.scheme === "exact" && (a.extra?.paymentFlow ?? "authorization") === "authorization");
+if (!lane) { console.error("no Base USDC price this script can pay"); process.exit(1); }
 const usd = Number(lane.amount ?? lane.maxAmountRequired) / 1e6;
 console.log(`quote: $${usd} USDC on Base -> ${lane.payTo}`);
 if (process.env.LIVE !== "1") { console.log("quote only; set LIVE=1 and PAYER_KEY to pay"); process.exit(0); }
@@ -41,8 +42,9 @@ if (usd > MAX_USD) { console.error(`quote $${usd} is above MAX_USD $${MAX_USD}; 
 
 // 3. Paid: sign an EIP-3009 USDC authorization; the x402 client retries with PAYMENT-SIGNATURE.
 const account = privateKeyToAccount(process.env.PAYER_KEY);
-// spendControls re-checks the cap when signing, so a price that changed after the quote is refused.
-const paidFetch = wrapFetchWithPaymentFromConfig(fetch, { schemes: [{ network: BASE, client: new ExactEvmScheme(account) }], spendControls: { maxAmountPerPayment: `$${MAX_USD}` } });
+// Pay only what was quoted: the client asks for the price again, so drop any lane that differs from the quote.
+const onlyTheQuote = (_v, lanes) => lanes.filter((l) => JSON.stringify(l) === JSON.stringify(lane));
+const paidFetch = wrapFetchWithPaymentFromConfig(fetch, { schemes: [{ network: BASE, client: new ExactEvmScheme(account) }], policies: [onlyTheQuote], spendControls: { maxAmountPerPayment: `$${MAX_USD}` } });
 const res = await paidFetch(url, init);
 const pr = res.headers.get("payment-response");
 if (pr) console.log("settlement:", decodePaymentResponseHeader(pr));

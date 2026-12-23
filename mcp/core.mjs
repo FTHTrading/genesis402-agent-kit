@@ -11,11 +11,11 @@
 //   - Prices and paths come from the live /.well-known/x402 manifest, never hardcoded.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { wrapFetchWithPaymentFromConfig, decodePaymentResponseHeader } from "@x402/fetch";
+import { x402Client, x402HTTPClient, decodePaymentResponseHeader } from "@x402/fetch";
 import { ExactEvmScheme } from "@x402/evm";
 import { privateKeyToAccount } from "viem/accounts";
 
-export const VERSION = "0.4.1";
+export const VERSION = "0.4.2";
 export const BRAND = "Genesis402 by UnyKorn LLC";
 export const SERVER_NAME = "io.github.FTHTrading/genesis402-mcp";
 export const MCP_URL = "https://twin.unykorn.org/mcp";
@@ -116,8 +116,14 @@ function decodeChallenge(res, body) {
   if (h) { try { return JSON.parse(Buffer.from(h, "base64").toString("utf8")); } catch {} }
   return body && body.accepts ? body : null;
 }
+const isBaseUsdc = (x) => isObj(x) && x.network === BASE && lc(x.asset) === BASE_USDC;
+// The one lane a Base USDC wallet pays here: scheme exact, plain authorization flow. This is the lane that is quoted AND signed.
+function payableLane(challenge) {
+  const lanes = Array.isArray(challenge?.accepts) ? challenge.accepts : [];
+  return lanes.find((x) => isBaseUsdc(x) && x.scheme === "exact" && (x.extra?.paymentFlow ?? "authorization") === "authorization" && parseAtomic(x.amount) !== null && x.payTo) || null;
+}
 function baseQuote(challenge) {
-  const a = (challenge?.accepts || []).find((x) => x.network === BASE && String(x.asset).toLowerCase() === BASE_USDC);
+  const a = payableLane(challenge) || (Array.isArray(challenge?.accepts) ? challenge.accepts : []).find(isBaseUsdc);
   if (!a) return null;
   const atomic = BigInt(a.amount ?? a.maxAmountRequired);
   return { atomic: atomic.toString(), usd: Number(atomic) / 1e6, payTo: a.payTo, network: a.network };
@@ -202,7 +208,22 @@ function hasMovementEvidence(body, settlement) {
   return Boolean(body.owed_ticket || body.settle_ticket || body.tx_hash || body.transaction || body.already_delivered);
 }
 
-// payer: { paidFetch, maxUsd } for the local stdio server with its own key, or null.
+const MAYBE_PAID = "Your payment may already have been taken. Do not pay again.";
+// Send one signed payment, once, and report what is known about it. The server's body never overrides the paid status.
+async function sendPaid(url, init, header, quote, challenge) {
+  let res;
+  try { res = await fetch(url, { ...init, redirect: "error", headers: { ...init.headers, "PAYMENT-SIGNATURE": header } }); }
+  catch (e) { return fail({ error: "no_answer_after_payment", detail: String(e?.message || e).slice(0, 300), quote, paid: "unknown", message: MAYBE_PAID }); }
+  const body = await res.json().catch(() => null);
+  let settlement = null; const pr = res.headers.get("payment-response") || res.headers.get("x-payment-response");
+  if (pr) { try { settlement = decodePaymentResponseHeader(pr); } catch {} }
+  if (res.ok) return ok(withSeller({ mode: "PAID", paid: true, price: quote, settlement, result: body }, challenge));
+  const info = isObj(body) ? body : {};
+  if (hasMovementEvidence(body, settlement)) return fail({ ...info, status: res.status, quote, settlement, paid: "unknown", message: MAYBE_PAID });
+  return fail({ ...info, status: res.status, paid: false });
+}
+
+// payer: { signPayment, maxUsd } for the local stdio server with its own key, or null.
 // paymentSignature: an x402 v2 payment the CALLER signed for this exact quote (hosted mode).
 async function callPaid(name, params, payer, paymentSignature) {
   const url = ORIGIN + pathOf(name);
@@ -243,17 +264,7 @@ async function callPaid(name, params, payer, paymentSignature) {
         quote
       });
     }
-    const res = await fetch(url, { ...init, redirect: "error", headers: { ...init.headers, "PAYMENT-SIGNATURE": paymentSignature.trim() } });
-    const body = await res.json().catch(() => null);
-    let settlement = null; const pr = res.headers.get("payment-response") || res.headers.get("x-payment-response");
-    if (pr) { try { settlement = decodePaymentResponseHeader(pr); } catch {} }
-    if (res.ok) {
-      return ok(withSeller({ mode: "PAID", paid: true, price: quote, settlement, result: body }, challenge));
-    }
-    if (hasMovementEvidence(body, settlement)) {
-      return fail({ status: res.status, paid: "unknown", message: "Your payment may already have been taken. Do not pay again.", settlement, ...(isObj(body) ? body : {}) });
-    }
-    return fail({ status: res.status, paid: false, ...(isObj(body) ? body : {}) });
+    return sendPaid(url, init, paymentSignature.trim(), quote, challenge);
   }
 
   if (!payer) {
@@ -265,15 +276,20 @@ async function callPaid(name, params, payer, paymentSignature) {
       how_to_pay: "Sign an x402 v2 payment for this quote with your own wallet (e.g. @x402/fetch, Coinbase AgentKit/CDP wallet) and call this tool again with payment_signature=<the PAYMENT-SIGNATURE header value>. Browse all endpoints at https://twin.unykorn.org/catalog or call " + url + " directly over HTTP with any x402 client. This server never holds your keys."
     }, challenge));
   }
-  if (!quote) return fail({ error: "no_base_usdc_lane" });
-  if (quote.usd > payer.maxUsd) return fail({ error: "price_above_cap", quote, cap_usd: payer.maxUsd });
-  let res;
-  try { res = await payer.paidFetch(url, init); }
-  catch (e) { return fail({ error: "payment_not_made", message: String(e?.message || e).slice(0, 300), quote, cap_usd: payer.maxUsd }); }
-  const body = await res.json().catch(() => null);
-  let settlement = null; const pr = res.headers.get("payment-response") || res.headers.get("x-payment-response");
-  if (pr) { try { settlement = decodePaymentResponseHeader(pr); } catch {} }
-  return res.ok ? ok(withSeller({ mode: "PAID", paid: true, price: quote, settlement, result: body }, challenge)) : fail({ status: res.status, paid: false, ...body });
+  const lane = payableLane(challenge);
+  if (!lane) return fail({ error: "no_base_usdc_lane", paid: false });
+  if (quote.usd > payer.maxUsd) return fail({ error: "price_above_cap", paid: false, quote, cap_usd: payer.maxUsd });
+  // The listed price is an upper bound. The manifest may be 10 minutes old, so read it again before refusing.
+  const aboveList = () => { const p = priceOf(name); return p !== null && Number.isFinite(p) && quote.usd > p + 1e-9; };
+  if (aboveList()) await loadCatalog(true);
+  if (aboveList()) return fail({ error: "price_above_listed", paid: false, quote, listed_usd: priceOf(name), message: "the quote is higher than the listed price; nothing was signed" });
+  // Sign the quoted lane itself. The rail is not asked for a second 402, so no other lane, price or payee can be signed.
+  let header;
+  try {
+    header = await payer.signPayment(challenge, lane);
+    if (!checkSignedPayment(header, { accepts: [lane] }).ok) throw new Error("the signed payment does not match the quote");
+  } catch (e) { return fail({ error: "payment_not_made", paid: false, message: String(e?.message || e).slice(0, 300), quote, cap_usd: payer.maxUsd }); }
+  return sendPaid(url, init, header, quote, challenge);
 }
 
 /** Optional local EIP-3009 Base USDC payer; quote-only unless GENESIS402_LIVE=1 and GENESIS402_PAYER_KEY are set. */
@@ -281,8 +297,8 @@ export function localPayerFromEnv() {
   const key = process.env.GENESIS402_PAYER_KEY || "";
   if (process.env.GENESIS402_LIVE !== "1" || !key) return null;
   const account = privateKeyToAccount(key.startsWith("0x") ? key : `0x${key}`);
-  // The cap is enforced twice: against the quote before paying, and by the x402 client's
-  // spendControls when it signs, so a price that changes between quote and payment is refused.
+  // Only the lane that was quoted is ever handed to the signer (see callPaid). The cap is enforced twice:
+  // against the quote before paying, and by the x402 client's spendControls when it signs.
   // GENESIS402_MAX_USD defaults to $0.25. A non-numeric, zero or negative value never disables the cap:
   // the server stays quote-only and signs nothing.
   const maxUsd = Number(process.env.GENESIS402_MAX_USD ?? "0.25");
@@ -290,7 +306,9 @@ export function localPayerFromEnv() {
     process.stderr.write(`[genesis402] GENESIS402_MAX_USD="${process.env.GENESIS402_MAX_USD}" is not a positive number; staying quote-only\n`);
     return null;
   }
-  return { paidFetch: wrapFetchWithPaymentFromConfig(fetch, { schemes: [{ network: BASE, client: new ExactEvmScheme(account) }], spendControls: { maxAmountPerPayment: `$${maxUsd}` } }), maxUsd };
+  const client = x402Client.fromConfig({ schemes: [{ network: BASE, client: new ExactEvmScheme(account) }], spendControls: { maxAmountPerPayment: `$${maxUsd}` } });
+  const signPayment = async (challenge, lane) => new x402HTTPClient(client).encodePaymentSignatureHeader(await client.createPaymentPayload({ ...challenge, accepts: [lane] }))["PAYMENT-SIGNATURE"];
+  return { signPayment, maxUsd };
 }
 
 // ---------------------------------------------------------------------------

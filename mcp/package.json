@@ -1,6 +1,6 @@
 {
   "name": "genesis402-mcp",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Hybrid Ed25519 + ML-DSA-87 (FIPS 204, sha512-mldsa87-ed25519) x402 receipts: Genesis402 custom x402/MPP APIs for AI agents. MCP https://twin.unykorn.org/mcp | https://audit.genesis402.com | support@unykorn.org",
   "keywords": [
     "mcp",
@@ -74,7 +74,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node brand-test.mjs && node identity-test.mjs && node specialists-test.mjs && node review-seller-mislabel-test.mjs && node prompts-resources-test.mjs && node quote-guard-test.mjs && node --check core.mjs && node --check http.mjs && node --check index.mjs && node --check lib/schemas.mjs && node --check lib/named-tools.mjs && node boot-test.mjs && node smoke.mjs"
+    "test": "node brand-test.mjs && node identity-test.mjs && node specialists-test.mjs && node review-seller-mislabel-test.mjs && node prompts-resources-test.mjs && node quote-guard-test.mjs && node local-payer-test.mjs && node --check core.mjs && node --check http.mjs && node --check index.mjs && node --check lib/schemas.mjs && node --check lib/named-tools.mjs && node boot-test.mjs && node smoke.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
