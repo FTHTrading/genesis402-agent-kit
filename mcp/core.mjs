@@ -45,7 +45,7 @@ const sellerFrom = (s, source) => {
   return {
     ...clean,
     agent_id: Number(s.agent_id),
-    ...(officialCollector ? { name: BRAND, operator: "UnyKorn LLC", support_email: SUPPORT_EMAIL, storefront: s.storefront || AUDIT_URL } : {}),
+    ...(officialCollector ? { name: BRAND, operator: "UnyKorn LLC", support_email: SUPPORT_EMAIL, storefront: clean.storefront || AUDIT_URL } : {}),
     source
   };
 };
@@ -89,8 +89,9 @@ const ok = (obj) => ({ ...text(obj), structuredContent: obj });
 const CATALOG = new Map(); // name -> service entry from /.well-known/x402
 let CATALOG_OK = false;
 let loadedAt = 0;
+let failedAt = 0; // a manifest that just failed is not asked again for 30 s, so a paid call is not kept waiting for it
 export async function loadCatalog(force) {
-  if (!force && CATALOG_OK && Date.now() - loadedAt < 10 * 60 * 1000) return;
+  if (!force && ((CATALOG_OK && Date.now() - loadedAt < 10 * 60 * 1000) || Date.now() - failedAt < 30_000)) return;
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 8000);
   try {
@@ -99,8 +100,8 @@ export async function loadCatalog(force) {
     const next = new Map();
     MANIFEST_SELLER = sellerFrom(j.seller, "rail");
     for (const s of j.services || []) { const name = s.name || String(s.endpoint || "").split("/").pop(); if (name) next.set(name, s); }
-    if (next.size) { CATALOG.clear(); for (const [k, v] of next) CATALOG.set(k, v); CATALOG_OK = true; loadedAt = Date.now(); }
-  } catch { /* keep the previous catalog */ } finally { clearTimeout(t); }
+    if (next.size) { CATALOG.clear(); for (const [k, v] of next) CATALOG.set(k, v); CATALOG_OK = true; loadedAt = Date.now(); failedAt = 0; }
+  } catch { failedAt = Date.now(); /* keep the previous catalog */ } finally { clearTimeout(t); }
 }
 export const catalogSize = () => CATALOG.size;
 
@@ -128,10 +129,10 @@ const validSeconds = (n) => Number.isInteger(n) && n > 0 && n <= MAX_VALID_SECON
 // The one lane a Base USDC wallet pays here: scheme exact, plain EIP-3009 authorization flow. This is the lane that is quoted AND signed.
 function payableLane(challenge) {
   const lanes = Array.isArray(challenge?.accepts) ? challenge.accepts : [];
-  return lanes.find((x) => isBaseUsdc(x) && x.scheme === "exact" && (x.extra?.paymentFlow ?? "authorization") === "authorization" && (x.extra?.assetTransferMethod ?? "eip3009") === "eip3009" && validSeconds(x.maxTimeoutSeconds) && parseAtomic(x.amount) !== null && ADDRESS_RE.test(x.payTo)) || null;
+  return lanes.find((x) => isBaseUsdc(x) && x.scheme === "exact" && (x.extra?.paymentFlow ?? "authorization") === "authorization" && (x.extra?.assetTransferMethod ?? "eip3009") === "eip3009" && validSeconds(x.maxTimeoutSeconds) && parseAtomic(x.amount) !== null && typeof x.payTo === "string" && ADDRESS_RE.test(x.payTo)) || null;
 }
-function baseQuote(challenge) {
-  const a = payableLane(challenge) || (Array.isArray(challenge?.accepts) ? challenge.accepts : []).find(isBaseUsdc);
+function baseQuote(challenge, lane) {
+  const a = lane || payableLane(challenge) || (Array.isArray(challenge?.accepts) ? challenge.accepts : []).find(isBaseUsdc);
   const atomic = a ? parseAtomic(a.amount ?? a.maxAmountRequired) : null;
   if (atomic === null || typeof a.payTo !== "string") return null;
   return { atomic: atomic.toString(), usd: Number(atomic) / 1e6, payTo: a.payTo, network: a.network };
@@ -212,20 +213,26 @@ function checkSignedPayment(header, challenge) {
 
 // Anything in an error body that says money moved, or might have: a transaction, an owed or settle ticket, "paid".
 const MOVED_RE = /"(?:owed\w*|settle_ticket|already_delivered|\w*tx_?hash|transaction(?:_?hash)?)":(?!null|false|""|0[,}])|"paid":(?!null|false|"")/i;
-// After a payment was sent, only a plain 402 refusal with no sign of movement counts as "not paid". Everything else is unknown.
+// After a payment was sent, "not paid" needs proof: a complete 402 answer whose reason is on this list. Anything else is unknown,
+// because a 402 is also what a seller sends for a payment that was already used or is still settling.
+const REFUSALS = new Set(["settlement_failed", "payment_not_acceptable", "insufficient_funds", "insufficient_balance", "invalid_exact_evm_insufficient_balance", "invalid_exact_evm_signature", "invalid_exact_evm_payload_signature", "invalid_signature"]);
+const SPENT_RE = /used|spent|already|pending|time|confirm|unresolved|submit|broadcast|unknown|duplicate|nonce/i;
 function plainlyRefused(res, body, rawSettlement, settlement) {
-  if (res.status !== 402 || (body && MOVED_RE.test(JSON.stringify(body)))) return false;
-  if (!rawSettlement) return true;
-  return !!settlement && settlement.success === false && !settlement.transaction && !settlement.tx_hash && !/time|confirm|pending|unknown|broadcast|submit/i.test(`${settlement.errorReason ?? ""} ${settlement.errorMessage ?? ""}`);
+  if (res.status !== 402 || !isObj(body) || MOVED_RE.test(JSON.stringify(body)) || (rawSettlement && settlement?.success !== false)) return false;
+  if (settlement && (settlement.transaction || settlement.tx_hash)) return false;
+  const codes = [body.error, settlement?.errorReason].filter((x) => x !== undefined && x !== null && x !== "");
+  if (SPENT_RE.test(JSON.stringify([codes, body.reason, body.detail, body.settled, body.status, settlement?.errorMessage]))) return false;
+  if (codes.length) return codes.every((c) => REFUSALS.has(c) || (Array.isArray(body.accepts) && /^payment[ _-]required$/i.test(c)));
+  return Array.isArray(body.accepts); // a fresh price quote: the payment was not accepted
 }
 
 const MAYBE_PAID = "Your payment may already have been taken. Do not pay again.";
-const CALL_MS = 50_000; // MCP clients give up after 60 s by default; answer before that, so the paid status is never lost
+const CALL_MS = 40_000; // MCP clients give up after 60 s by default and the catalog can take 16 s first; answer before that, so the paid status is never lost
 const QUOTE_MS = 20_000;
 // A signature is spendable until it expires, so it is never printed, even when the server echoes it back.
 function redactor(header) {
   const p = decodePaymentHeader(header);
-  const sigs = [header, p?.payload?.signature, p?.signature].filter((x) => typeof x === "string" && x.length > 20);
+  const sigs = [header, p?.payload?.signature, p?.signature].filter((x) => typeof x === "string" && (B64_RE.test(x) || /^0x[0-9a-f]+$/i.test(x)) && x.length > 20);
   return (v) => { let t = JSON.stringify(v ?? null); for (const x of sigs) t = t.replace(new RegExp(x.replace(/[^A-Za-z0-9]/g, "\\$&"), "gi"), "[signature removed]"); return JSON.parse(t); };
 }
 // Send one signed payment and report what is known about it. The server's body never overrides the paid status.
@@ -235,13 +242,16 @@ async function sendPaid(url, init, header, quote, challenge, deadline) {
   let res;
   try { res = await fetch(url, { ...init, redirect: "error", signal, headers: { ...init.headers, "PAYMENT-SIGNATURE": header } }); }
   catch { return fail({ error: "no_answer_after_payment", quote, paid: "unknown", message: MAYBE_PAID }); }
-  const body = redact(await res.json().catch(() => null));
-  let settlement = null; const pr = res.headers.get("payment-response") || res.headers.get("x-payment-response");
-  if (pr) { try { settlement = redact(decodePaymentResponseHeader(pr)); } catch {} }
-  if (res.ok && settlement?.success !== false) return ok(withSeller({ mode: "PAID", paid: true, price: quote, settlement, result: body }, challenge));
-  const info = res.ok ? { error: "settlement_not_confirmed", result: body } : isObj(body) ? body : {};
-  if (plainlyRefused(res, body, pr, settlement)) return fail({ ...info, status: res.status, paid: false, note: "The seller refused this payment and reported no charge. The signature it holds stays usable until it expires." });
-  return fail({ ...info, status: res.status, quote, settlement, paid: "unknown", message: MAYBE_PAID });
+  // Whatever goes wrong while reading the answer, the payment was sent: never lose that.
+  try {
+    const body = redact(await res.json().catch(() => null));
+    let settlement = null; const pr = res.headers.get("payment-response") || res.headers.get("x-payment-response");
+    if (pr) { try { settlement = redact(decodePaymentResponseHeader(pr)); } catch {} }
+    if (res.ok && settlement?.success !== false) return ok(withSeller({ mode: "PAID", paid: true, price: quote, settlement, result: body }, challenge));
+    const info = res.ok ? { error: "settlement_not_confirmed", result: body } : isObj(body) ? body : {};
+    if (plainlyRefused(res, body, pr, settlement)) return fail({ ...info, status: res.status, paid: false, note: "The seller refused this payment and reported no charge. The signature it holds stays usable until it expires." });
+    return fail({ ...info, status: res.status, quote, settlement, paid: "unknown", message: MAYBE_PAID });
+  } catch { return fail({ error: "unreadable_answer_after_payment", status: res.status, quote, paid: "unknown", message: MAYBE_PAID }); }
 }
 
 // payer: { signPayment, maxUsd } for the local stdio server with its own key, or null.
@@ -291,7 +301,7 @@ async function callPaid(name, params, payer, paymentSignature) {
     const given = paymentSignature.trim();
     // A payment passed as plain JSON is re-encoded, so it is always a valid header value.
     const header = given.startsWith("{") ? Buffer.from(JSON.stringify(decodePaymentHeader(given))).toString("base64") : given;
-    return sendPaid(url, init, header, quote, challenge, deadline);
+    return sendPaid(url, init, header, baseQuote(challenge, check.lane), challenge, deadline);
   }
 
   if (!payer) {

@@ -100,7 +100,14 @@ try {
   await run("listed price written with a dollar sign", { listed: "$0.01" }, paysQuoted);
   await run("malformed amount", { first: [lane("exact", "0.01", TREASURY)] }, refused("no_base_usdc_lane"));
   await run("malformed seller block does not hide a paid result", { seller: { agent: "genesis402", agent_id: 95721, card: null, pay_to: null, collector: "95721" } }, paysQuoted);
-  await run("refused payment is reported unpaid", { onPaid: (send) => send(402, { error: "bad_payment" }) }, (out) => { onlyTreasury(); assert.equal(out.paid, false); });
+  await run("refused payment is reported unpaid", { onPaid: (send) => send(402, { error: "settlement_failed", reason: "insufficient_balance", message: "not settled" }) }, (out) => { onlyTreasury(); assert.equal(out.paid, false); });
+  await run("a fresh quote after paying is reported unpaid", { onPaid: (send) => send(402, { x402Version: 2, error: "Payment required", accepts: [good] }) }, (out) => { onlyTreasury(); assert.equal(out.paid, false); });
+  for (const b of [{ error: "authorization_already_used" }, { error: "settlement_ticket_required" }, { error: "settlement_pending" }, { error: "settlement_failed", reason: "broadcast_timed_out" }, { error: "x", txid: "0xabc" }, { settled: true, error: "x" }, { error: "bad_payment" }, {}, { error: "nonce_already_used", accepts: [good] }]) await run(`402 ${JSON.stringify(b).slice(0, 60)}`, { onPaid: (send) => send(402, b) }, unknown);
+  await run("402 with a non-JSON body", { onPaid: (_s, r) => { r.writeHead(402); r.end("<h1>no</h1>"); } }, unknown);
+  await run("402 used nonce in the settlement header", { onPaid: (send) => send(402, { error: "settlement_failed" }, { "payment-response": b64({ success: false, errorReason: "invalid_exact_evm_nonce_already_used" }) }) }, unknown);
+  for (const code of [200, 500]) await run(`deeply nested ${code} keeps a paid status`, { onPaid: (_s, r) => { r.writeHead(code, { "content-type": "application/json", ...settled }); r.end("[".repeat(12000) + "]".repeat(12000)); } }, (out) => { onlyTreasury(); assert.ok(out.paid === "unknown" || (code === 200 && out.paid === true)); });
+  await run("bad storefront does not hide a paid result", { seller: { agent: "genesis402", agent_id: 95721, storefront: 5 } }, paysQuoted);
+  await run("payee sent as a list", { first: [{ ...good, payTo: [TREASURY] }] }, refused("no_base_usdc_lane"));
   // Signed payments are not forwarded by a redirect; an answer that needed no payment is not called paid.
   await run("redirect of the paid request is not followed", { onPaid: (_s, r) => { r.writeHead(307, { location: "/elsewhere" }); r.end(); } }, (out) => { assert.equal(redirected, 0, "redirect followed"); assert.equal(out.paid, "unknown"); });
   await run("free answer is not called paid", { first: "free" }, (out) => { assert.equal(signed.length, 0); assert.equal(out.paid, false); assert.equal(out.mode, "FREE"); });

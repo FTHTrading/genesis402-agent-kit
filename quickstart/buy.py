@@ -87,8 +87,8 @@ async def main() -> None:
     signature, _ = await x402HTTPClient(client).handle_402_response({"payment-required": quoted}, None, URL)
     try:
         async with httpx.AsyncClient(timeout=50) as http:
-            res = await http.post(URL, json=BODY, headers=signature)
-    except httpx.HTTPError:
+            res = await asyncio.wait_for(http.post(URL, json=BODY, headers=signature), 50)
+    except (httpx.HTTPError, asyncio.TimeoutError):
         raise SystemExit(f"No answer after the payment was sent. {MAYBE_PAID}")
     print(res.status_code, res.text)
     if not res.is_success:

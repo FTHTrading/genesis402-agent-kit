@@ -49,8 +49,9 @@ const res = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.t
 process.exitCode = res?.ok ? 0 : 1;
 if (!res) console.error("No answer after the payment was sent. It may already have been taken: do not pay again.");
 else {
-  const answer = await res.text().catch(() => "");
+  const answer = await res.text().catch(() => null);
   try { const pr = res.headers.get("payment-response"); if (pr) console.log("settlement:", decodePaymentResponseHeader(pr)); } catch { console.log("settlement: unreadable"); }
   if (!res.ok) console.error(`HTTP ${res.status} after the payment was sent. It may already have been taken: do not pay again.`);
-  console.log(res.status, answer);
+  if (answer === null) { console.error("The answer after the payment was cut off. Do not pay again."); process.exitCode = 1; }
+  else console.log(res.status, answer);
 }

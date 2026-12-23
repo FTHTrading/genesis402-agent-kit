@@ -6,10 +6,10 @@ All notable changes to `genesis402-mcp`. Dates are UTC. Releases are built and s
 Security release for the local payer (`GENESIS402_LIVE=1` with `GENESIS402_PAYER_KEY`). Quote-only use and the hosted endpoint sign nothing and were not exposed to the first two issues. Reported by cezo484.
 - The local payer signs exactly the lane it quoted. Before, it asked for the price a second time and could sign a different amount or payee from that second answer, up to `GENESIS402_MAX_USD`, while reporting the first quote. It no longer asks twice.
 - A quote above the price listed in the live manifest is refused (`price_above_listed`, or `no_listed_price` when none can be read), and so is a 402 with no Base USDC lane this wallet can sign.
-- A payment that may have settled is reported as `paid: "unknown"` with "Do not pay again": any error after the signed payment was sent, except a plain 402 refusal, and no answer within 50 seconds of the call. The server's response body can no longer override the paid status, on the local and the caller-signed path.
+- A payment that may have settled is reported as `paid: "unknown"` with "Do not pay again": any error after the signed payment was sent, except a 402 with a known refusal reason, and no answer within 40 seconds of the call. A call that takes longer than that now returns unknown instead of its result. The server's response body can no longer override the paid status, on the local and the caller-signed path.
 - The server can no longer choose how long a signed payment stays spendable: a quote asking for more than 10 minutes, or a value that is not a whole number of seconds, is refused.
 - A signed payment is never forwarded by a redirect.
-- A signature is never printed in tool output. A malformed seller block no longer hides the result of a paid call. Errors before a payment is sent say `paid: false`.
+- A signature echoed back by the server is removed from tool output. A malformed seller block no longer hides the result of a paid call. Errors before a payment is sent say `paid: false`.
 - **BREAKING for custom payers only:** `Payer` (custom payers passed to `createServer`) now provides `signPayment(challenge, lane)` instead of `paidFetch`. `createServer` rejects a payer without it, because the old shape cannot be bound to the quote.
 - New offline test `local-payer-test.mjs`, added to `npm test`. The `quickstart/` scripts (`buy.mjs`, `screen.mjs`, `buy.py`) follow the same rules for the Base payment, and the XRPL sample pays exactly the amount it shows.
 
