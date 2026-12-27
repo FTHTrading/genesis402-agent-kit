@@ -4,7 +4,7 @@
 
 ## 1. Evaluation & Open-Source Access
 
-- **Repository License:** Open-source use, inspection, and local testing are governed by the `LICENSE` (or `LICENSE.md`) file in this repository.
+- **Repository License:** Use, inspection, and local testing are governed by the `LICENSE` (or `LICENSE.md`) file in this repository.
 - **One-Time Evaluation Access:** Qualified institutional engineering, compliance, and security teams may request a time-bounded evaluation engagement (sandbox configuration, architecture review, and deterministic test-vector walkthrough) prior to executing an enterprise agreement.
 
 ## 2. Enterprise Licensing
