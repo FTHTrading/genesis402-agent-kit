@@ -14,7 +14,7 @@
   <a href="https://agenteconomy.report/s/twin.unykorn.org"><img src="https://agenteconomy.report/s/twin.unykorn.org.svg" alt="Agent Economy Report BBB"></a>
   <a href="https://agenteconomy.report/s/twin.unykorn.org"><img src="https://agenteconomy.report/s/twin.unykorn.org.rising.svg" alt="Agent Economy Report Rising"></a>
   <a href="https://discord.gg/qqH42PswDd"><img src="https://img.shields.io/badge/discord-join-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
-  <img src="https://img.shields.io/badge/license-MIT-6b7280" alt="MIT">
+  <img src="https://img.shields.io/badge/license-all%20rights%20reserved-6b7280" alt="All rights reserved">
 </p>
 
 <p align="center">
@@ -225,7 +225,7 @@ x402 v2 `exact` scheme and MPP `usdc`/`charge` (EIP-3009 authorization), on USDC
   <img src="assets/unykorn-crest.svg" width="44" alt="UnyKorn"><br>
   <b>Built and operated by <a href="https://unykorn.ai">UnyKorn LLC</a></b> · Wyoming<br>
   <sub>Official MCP: <a href="https://twin.unykorn.org/mcp">twin.unykorn.org/mcp</a> · Audit: <a href="https://audit.genesis402.com">audit.genesis402.com</a> · Support: <a href="mailto:support@unykorn.org">support@unykorn.org</a></sub><br>
-  <sub>MIT license. Risk and sanctions outputs are heuristic signals from public data, not KYC or a compliance determination. Not financial, legal or tax advice.</sub><br>
+  <sub>All rights reserved. Risk and sanctions outputs are heuristic signals from public data, not KYC or a compliance determination. Not financial, legal or tax advice.</sub><br>
   <sub>UnyKorn LLC is a technology and administration service provider. It is not a bank, broker-dealer, exchange, custodian, trustee, transfer agent, money transmitter or issuer.</sub>
 </p>
 
