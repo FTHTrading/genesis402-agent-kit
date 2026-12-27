@@ -47,6 +47,8 @@ This is the official Genesis402 MCP server and agent-kit repository operated by 
 - **Source:** https://github.com/FTHTrading/genesis402-agent-kit
 - **npm package / registry identifier:** `genesis402-mcp` / `io.github.FTHTrading/genesis402-mcp`
 
+This kit is for the rail at twin.unykorn.org, run by UnyKorn LLC. For real payments chain by chain, on the rail and on the separate Genesis402 One, see [What's proven](https://one.genesis402.com/proven.html).
+
 > **Identity notice:** Other projects or packages with similar names are unrelated unless they identify UnyKorn LLC and publish the canonical endpoint, audit portal, repository, and package identifier above. Do not associate another Genesis402-named project with our sellers, receipts, hosted endpoint, security claims, custom services, or payment terms merely because the name matches. Glama, LobeHub, Smithery, and other directories should resolve this listing through those identifiers.
 
 > **Guide:** [Screen a wallet before your agent moves money](docs/guides/screen-a-wallet.md) — $0.008 a check, three ways to call it.
